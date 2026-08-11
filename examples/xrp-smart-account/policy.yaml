@@ -1,0 +1,54 @@
+# Policy for the XRP / Smart Account example.
+#
+# The owner's grant here is: "at most 100 XRP, only to registered Smart Account
+# provider wallets, only the FAssets AssetManager methods needed to mint,
+# nothing else."
+
+agent:
+  name: xrp-example
+
+networks:
+  - coston2
+
+spending:
+  perAsset:
+    xrpl:XRP:
+      perTransactionUnits: "100000000"   # 100 XRP in drops
+      dailyUnits: "250000000"            # 250 XRP in drops
+
+contracts:
+  default: deny
+  # AssetManagerFXRP on Coston2, resolved live from FlareContractRegistry on
+  # 2026-08-10. Only the two minting entry points are permitted.
+  allow:
+    - address: "0xc1Ca88b937d0b528842F95d5731ffB586f4fbDFA"
+      methods:
+        - "reserveCollateral(address,uint256,uint256,address)"
+        - "executeMinting((bytes32,bytes,bytes),uint256)"
+      description: FAssets FXRP AssetManager, minting only
+  block: []
+  allowUndecodable: false
+
+xrpl:
+  enabled: true
+  maxAmountXrp: "100"
+  dailyAmountXrp: "250"
+  allowedDestinations: []
+  blockedDestinations: []
+  # The agent may only pay XRPL addresses that MasterAccountController itself
+  # lists as provider wallets. Read from chain; fails closed if unavailable.
+  requireSmartAccountDestination: true
+  allowedNetworks:
+    - testnet
+
+approval:
+  requiredAboveUnits:
+    xrpl:XRP: "50000000"   # anything above 50 XRP needs a human
+  requireForActionTypes: []
+  expiryMinutes: 60
+
+simulation:
+  # The example prepares rather than executes, and the reserveCollateral
+  # simulation would need a funded account, so simulation is advisory here.
+  requireForEvmWrites: false
+  allowFailureOverride: false

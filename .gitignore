@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.probe/
+.flare-agent/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+node_modules.stale/

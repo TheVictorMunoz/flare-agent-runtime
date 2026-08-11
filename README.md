@@ -1,0 +1,623 @@
+# Flare Agent Runtime
+
+> [!WARNING]
+> **Unaudited prototype. Do not use with real funds.**
+>
+> This is a v0.1 research build written in a single development pass, with no
+> independent security review. It is a wallet-policy layer — the thing standing
+> between an agent and a signer — so a defect in it is load-bearing.
+>
+> Execution is verified end to end: real signed transactions on Coston2 and XRPL
+> testnet, and a real USD₮0 payment on Flare mainnet, each confirmed by reading
+> the chain. What is **not** verified is the evidence layer, the induced-failure
+> paths, and — most importantly — anything reviewed by someone other than the
+> author.
+>
+> Read [`docs/pre-trust-review.md`](docs/pre-trust-review.md) before trusting it
+> with anything. Coston2 and XRPL testnet are what it has been exercised for.
+
+Give an AI agent a wallet, give it a policy, register its tools, and let it
+operate — across Flare, XRP, paid internet services and confidential compute.
+
+The policy is enforced by deterministic code outside the model. The design goal is
+that **the LLM is never the security boundary** — see
+[Security model](#security-model) for how far that has actually been verified.
+
+```
+Claude / Codex / Cursor / other agents
+                    |
+             Flare AI Skills            (knowledge: what to do)
+                    |
+          FLARE AGENT RUNTIME           (action: how to do it safely)
+                    |
+   +----------------+----------------+
+   |                                 |
+Tool Registry                   Agent Wallet
+   |                                 |
+   |                      Policy + Permissions
+   |                      Simulation
+   |                      Approvals
+   |                      Secure signing
+   |                                 |
+   +----------------+----------------+
+                    |
+             Execution Layer
+                    |
+  +---------+-------+-------+-----------+
+  |         |       |       |           |
+Flare     x402    FCC   FAssets   Smart Accounts
+  |         |       |       |           |
+FTSO/FDC ProofRails |     FXRP        XRPL
+  |                 |
+ DeFi              TEE
+
+Future-compatible: PMW -> XRPL / BTC / DOGE external signing
+```
+
+This is a runtime and SDK, not an example agent, and not another LLM framework.
+Domain knowledge about Flare protocols lives in
+[`flare-foundation/flare-ai-skills`](https://github.com/flare-foundation/flare-ai-skills);
+this project provides the missing **action layer**.
+
+---
+
+## Contents
+
+1. [What it is](#what-it-is)
+2. [Five-minute quickstart](#five-minute-quickstart)
+3. [Configure policy](#configure-policy)
+4. [Configure a signer](#configure-a-signer)
+5. [Connect Claude Code or Cursor over MCP](#connect-claude-code-or-cursor-over-mcp)
+6. [Execute a Coston2 action](#execute-a-coston2-action)
+7. [Use x402](#use-x402)
+8. [Enable ProofRails](#enable-proofrails)
+9. [Prepare an XRP / Smart Account action](#prepare-an-xrp--smart-account-action)
+10. [Use an FCC capability](#use-an-fcc-capability)
+11. [Security model](#security-model)
+12. [Live and mainnet warnings](#live-and-mainnet-warnings)
+13. [Testing](#testing)
+14. [Current limitations](#current-limitations)
+
+---
+
+## What it is
+
+An agent can already read a chain. What it cannot safely do is *act*. The moment
+a model can reach a signer, every prompt, every tool response and every retrieved
+document becomes part of your security perimeter.
+
+This runtime removes the model from that perimeter. Every economically meaningful
+operation becomes a **normalized action**, and every normalized action goes
+through a fixed path:
+
+```
+normalize -> validate -> policy -> approval (if required)
+          -> simulate -> signer -> broadcast -> reconcile -> audit
+```
+
+The design intent is that there is no route around it. Signers live in private
+fields with no accessor, and the only way to reach one is an `AuthorizationGrant`
+that the wallet minted itself after the policy engine said yes; a structurally
+identical object literal is rejected.
+
+Whether that holds against a determined attempt is exactly what has *not* been
+independently checked. One bypass of this kind — a grant being usable to sign a
+*different* transaction than it authorised — was found and fixed on 2026-08-10,
+which is reason to assume there are others. It is the first item in
+[`docs/pre-trust-review.md`](docs/pre-trust-review.md), and the most useful thing
+a reviewer could try to break.
+
+What it is designed to give you, with the evidence behind each claim stated
+plainly:
+
+| Intended property | How far it has been verified |
+|---|---|
+| **Hard limits** — per-transaction, daily and total caps in USD or deterministic token units; per-asset, per-recipient, per-contract, per-*selector* | **Live** on both chains: over-limit and off-allowlist actions denied before the signer, a non-allowlisted selector denied on an allowlisted contract, cumulative limits bound against real spend. |
+| **Real accounting** — atomic, durable reservations, so five concurrent $30 requests against a $100 daily cap yield three payments | **Tested** in-process against both store adapters. Cross-process contention is untested. |
+| **Approvals that bind** — `REQUIRE_APPROVAL` stops the run; the approval is bound to an action hash | **Live** on Coston2 and through the CLI: propose, approve, tampered action rejected, exact action confirmed on chain, replay rejected. |
+| **No double payments** — the x402 authorization is persisted before it leaves the process; ambiguity yields reconciliation, never a repeat | **Live on Flare mainnet.** A real USD₮0 payment settled; a duplicate request was refused with the payer's on-chain balance unchanged. Induced failures (dropped connection, server 409, 5xx) are still mocks only. |
+| **Honest evidence** — ProofRails verification reports each check and its scope | **Mocks only.** The deployed endpoint returned no receipt reference, so no real bundle has been verified. See [`docs/proofrails.md`](docs/proofrails.md). |
+
+The gap between column one and column two is the point of
+[`docs/pre-trust-review.md`](docs/pre-trust-review.md).
+
+---
+
+## Five-minute quickstart
+
+Safe and local. Nothing is spent.
+
+```bash
+git clone <this repo> && cd flare-agent-runtime
+npm install
+npm run build
+npm test                       # unit + integration, no network, no funds
+```
+
+Then run the canonical demo:
+
+```bash
+npm run example:give-claude-10
+```
+
+It shows an owner grant, an agent working inside it, and the agent being refused
+three different ways — a per-transaction cap, a disallowed method on an allowed
+contract, and an amount that needs a human. It uses an in-process fake server and
+a throwaway key, so it cannot spend anything.
+
+Read-only against live Coston2:
+
+```bash
+npm run cli -- status
+npm run cli -- ftso FLR/USD
+npm run cli -- resolve AssetManagerFXRP
+npm run cli -- fassets status
+npm run cli -- smart-account lookup rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh
+```
+
+---
+
+## Configure policy
+
+`agent-policy.yaml` is the owner's authority document. It is loaded once, and
+nothing on the agent-facing surface can modify it.
+
+```yaml
+agent:
+  name: claude
+  expiresAt: "2026-12-31T23:59:59Z"
+
+networks: [coston2]
+
+spending:
+  perTransactionUsd: "1"
+  dailyUsd: "10"
+  # Deterministic limits that need no oracle at all:
+  perAsset:
+    coston2:native:
+      perTransactionUnits: "200000000000000000000"   # 200 C2FLR
+
+contracts:
+  default: deny
+  allow:
+    - address: "0x…"
+      methods:
+        - deposit(uint256,address)          # deposit is allowed…
+        # …withdraw is not, because it is not listed.
+
+x402:
+  maxPaymentUsd: "0.25"
+  allowedDomains: [app.proofrails.com]
+  requireFacilitator: true
+
+approval:
+  requiredAboveUsd: "0.50"
+```
+
+Two things worth understanding:
+
+**USD limits are not fake.** They resolve through a `PriceResolver` — FTSO for
+volatile assets, an owner-pinned map for stablecoins. If a price cannot be
+resolved confidently, the limit **fails closed** rather than guessing. A stale
+FTSO feed tightens policy; it does not loosen it.
+
+**Stablecoins are pinned by contract address, never by name.** A 402 challenge
+carries a token name chosen by the counterparty. Trusting it would let a server
+pass off a worthless token as a dollar.
+
+If you would rather not have an oracle in the path at all, use `perAsset` unit
+limits exclusively and leave the USD fields unset.
+
+Inspect what is actually in force:
+
+```bash
+npm run cli -- policy show
+```
+
+---
+
+## Configure a signer
+
+No signer is needed for reads, simulation, policy evaluation or the prepare-only
+XRP path.
+
+**Development** (testnet):
+
+```bash
+export FLARE_AGENT_EVM_PRIVATE_KEY=0x…    # a throwaway key
+export FLARE_AGENT_XRPL_SEED=s…           # optional
+```
+
+The development signer **refuses to sign for Flare or Songbird mainnet** unless
+you also set `FLARE_AGENT_ALLOW_MAINNET=true`. That is deliberate: pointing a
+development key at real funds should be an act, not an accident.
+
+**Production** — implement `EvmSigner` or `XrplSigner`. Neither interface has a
+method that returns key material; there is no `exportKey` and no `signRaw`.
+
+A Turnkey adapter is included, targeting the current `@turnkey/sdk-server` +
+`@turnkey/viem` mechanism. Turnkey is an **optional** dependency and is not
+required to use the SDK:
+
+```bash
+npm install @turnkey/sdk-server @turnkey/viem
+```
+
+Adding a custody provider requires no change to the policy or runtime API.
+
+---
+
+## Connect Claude Code or Cursor over MCP
+
+```bash
+npm run build
+```
+
+Claude Code — `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "flare-agent-runtime": {
+      "command": "node",
+      "args": ["./bin/flare-agent-mcp.mjs"],
+      "env": {
+        "FLARE_AGENT_NETWORK": "coston2",
+        "FLARE_AGENT_POLICY": "./agent-policy.yaml",
+        "FLARE_AGENT_STORE": ".flare-agent/runtime.db"
+      }
+    }
+  }
+}
+```
+
+Cursor uses the same shape in `.cursor/mcp.json`.
+
+The MCP surface exposes reads, prepare/simulate/evaluate/execute, x402,
+ProofRails, Smart Accounts, FAssets, FCC, tools and workflows.
+
+**It deliberately does not expose**: any policy mutation, `approval_approve` or
+`approval_reject`, any key or signer handle, or a "sign arbitrary bytes" tool.
+Approving is an owner action performed through the CLI, out of band from the
+agent.
+
+Install the companion skill so the agent knows how to use the runtime — copy
+`skills/flare-agent-runtime/` into your skills directory. It teaches the error
+model, the reconciliation rules and the boundaries, and it points at the existing
+Flare AI Skills for protocol knowledge.
+
+---
+
+## Execute a Coston2 action
+
+```ts
+import { createFlareAgentRuntime } from 'flare-agent-runtime';
+
+const runtime = await createFlareAgentRuntime({
+  network: 'coston2',
+  policy: './agent-policy.yaml',
+});
+
+const balance = await runtime.flare.getNativeBalance(address);
+const price = await runtime.flare.ftso.getFeed('FLR/USD');
+
+const result = await runtime.execute({
+  type: 'token_transfer',
+  network: 'coston2',
+  token: '0x…',
+  recipient: '0x…',
+  amount: '1000000',          // base units, always an integer string
+});
+```
+
+`execute` runs prepare → simulate → policy → reserve → sign → broadcast → wait →
+settle → audit. The individual steps are available too:
+
+```ts
+const action     = runtime.prepare({ … });
+const simulation = await runtime.simulate(action);
+const evaluation = await runtime.evaluate(action, { simulation });
+```
+
+From the CLI:
+
+```bash
+npm run cli -- simulate --file action.json
+npm run cli -- evaluate --file action.json
+npm run cli -- execute  --file action.json
+```
+
+When policy needs a human:
+
+```bash
+npm run cli -- approvals list
+npm run cli -- approvals show <id>
+npm run cli -- approvals approve <id>
+npm run cli -- approvals reject <id>
+```
+
+`approvals list` prints the action type, amount, asset, destination, contract and
+function, network, x402 service, the reason approval was required, the action
+hash and the expiry.
+
+---
+
+## Use x402
+
+Always inspect before paying:
+
+```ts
+const inspection = await runtime.x402.inspect(url, { method: 'POST', body });
+// -> what the server demands, and how policy rules on it. Nothing is signed.
+
+const result = await runtime.x402.fetch(url, {
+  method: 'POST',
+  body,
+  idempotencyKey: 'order-1842',
+});
+console.log(result.data, result.payment, result.evidence);
+```
+
+`fetch` validates network, chain id, token address, amount, recipient,
+facilitator, validity window, endpoint host and your configured maximum **before**
+producing a signature. The runtime never wraps `fetch` with a signer and lets a
+library decide when to pay.
+
+The x402 wire format is implemented natively and is byte-compatible with the
+official `@x402/fetch` / `@x402/evm` v2 packages (checked against 2.19.0, the
+version ProofRails documents as exercised, and 2.21.0). Owning the implementation
+is what makes the policy gate possible.
+
+### If a payment's outcome is unclear
+
+A 409 `nonce_already_used`, a lost response or a 5xx produces
+`X402ReconciliationRequiredError` with `recommendedNextAction: 'reconcile'`. The
+authorization is already persisted with its nonce. Look it up:
+
+```bash
+npm run cli -- x402 payments
+```
+
+**Never retry as a new payment.** The runtime will refuse anyway — a second
+`fetch` with the same idempotency key is rejected.
+
+---
+
+## Enable ProofRails
+
+Optional. The runtime works fully without it.
+
+```ts
+const runtime = await createFlareAgentRuntime({
+  network: 'coston2',
+  policy: './agent-policy.yaml',
+  proofrails: { enabled: true, apiKey: process.env.PROOFRAILS_API_KEY },
+});
+```
+
+When `x402.fetch` sees receipt metadata in the settlement response, it captures
+the transaction hash, authorization nonce, receipt id, receipt URL, verifier URL,
+business reference and processing state automatically.
+
+A payment is not a receipt:
+
+```
+pending          keep polling
+awaiting_anchor  keep polling
+anchored         complete
+failed           stop and escalate
+```
+
+```ts
+const receipt = await runtime.proofrails.waitForReceipt(receiptId);
+const verification = await runtime.verifyEvidence(receiptId);
+```
+
+`waitForReceipt` uses bounded exponential backoff. A polling timeout returns
+`recommendedNextAction: 'wait'` — the receipt is not failed, and a slow receipt is
+never a reason to pay again.
+
+`verifyEvidence` returns a **list of checks**, each `pass`, `fail` or `skipped`,
+plus a `scope` statement:
+
+> A passing result establishes that the served `evidence.zip` hashes to the value
+> the receipt reports, that the manifest inventory matches the archive bytes, that
+> the bundled key signed the manifest, and that the same hash was committed by an
+> `EvidenceAnchored` event on Flare. It does not establish that any statement
+> inside the bundle is true, who controls the signing key, that the payer was
+> authorised, or that the record satisfies any accounting, tax or regulatory
+> requirement.
+
+---
+
+## Prepare an XRP / Smart Account action
+
+Two modes, both policed.
+
+**Prepare-only** — no XRPL signer needed. For "agent prepares, human signs":
+
+```ts
+const instruction = await runtime.smartAccounts.prepareInstruction({
+  xrplAccount: 'r…',
+  xrplNetwork: 'testnet',
+  amountDrops: '10000000',
+  opcode: '0xFE',                    // hash-committed; 0xFF carries it inline
+  userOperationHash: '0x…',
+});
+
+const prepared = await runtime.prepareXrplPayment(instruction);
+// prepared.evaluation -> ALLOW / DENY / REQUIRE_APPROVAL
+// prepared.transaction -> the exact unsigned XRPL transaction
+```
+
+**Signed** — same path, then submit, when an XRPL signer is configured.
+
+FAssets:
+
+```ts
+const settings = await runtime.fassets.getSettings();
+const reserve  = await runtime.fassets.prepareReserveCollateral({ lots: 1n });
+const redeem   = await runtime.fassets.prepareRedeem({ lots: 1n, redeemerUnderlyingAddress: 'r…' });
+```
+
+Cross-chain minting is modelled as a workflow with individually inspectable
+steps, persisted so a crash cannot repeat the XRP payment:
+
+```
+step 1  XRPL payment
+step 2  FDC / executor processing
+step 3  FXRP mint
+step 4  Smart Account user operation
+step 5  resulting Flare action
+```
+
+A value-moving step interrupted mid-flight stays `running`, not `failed`, and the
+workflow moves to `needs_reconciliation`. Re-running it does not repeat the step;
+it raises `ReconciliationRequiredError` until a human or a `reconcile` hook
+resolves it.
+
+The executor and operator are separate infrastructure roles. This SDK prepares
+and evaluates; it does not act as an FAssets agent or an executor, and does not
+claim to. See [`docs/xrp-smart-accounts.md`](docs/xrp-smart-accounts.md).
+
+---
+
+## Use an FCC capability
+
+FCC is not rebuilt here. A generic adapter talks to a TEE extension proxy, and any
+extension can be registered as a runtime tool without touching the core:
+
+```ts
+runtime.registerFccExtension({
+  extension: 'weather',
+  baseUrl: 'https://tee-proxy.example.com',
+  paid: false,                       // true routes payment through policy
+  toolName: 'weather_lookup',
+  description: 'TEE-backed weather lookup',
+  method: 'forecast',
+  inputSchema: { type: 'object', properties: { lat: { type: 'number' } } },
+});
+
+const result = await runtime.callTool('weather_lookup', { lat: 46.05, lon: 14.51 });
+```
+
+A confidential request body never enters an audit record — only its SHA-256
+digest does. A payment-gated extension goes through the same policy path as any
+other payment; confidential compute is not an exemption.
+
+---
+
+## Security model
+
+The full treatment is in [`docs/security.md`](docs/security.md) and
+[`docs/threat-model.md`](docs/threat-model.md), and what has *not* been checked is
+in [`docs/pre-trust-review.md`](docs/pre-trust-review.md).
+
+Those documents use "designed to prevent" rather than "prevented" throughout, and
+that wording is deliberate: none of this has been independently reviewed, and the
+tests behind it were written by the same author as the code.
+
+The controls below are design intent, not proven properties:
+
+| Control | How |
+|---|---|
+| No LLM→signer route | Signers are private fields; signing requires a wallet-minted grant |
+| Policy outside the model | Deterministic engine, no model in the decision path |
+| Approvals bind to actions | Action hash covers amount, recipient, calldata, token, network, facilitator, endpoint |
+| Approval is owner-only | Absent from the MCP surface; CLI only |
+| Limits survive restarts | Durable store, atomic `BEGIN IMMEDIATE` reservations |
+| Unknown actions fail closed | Undecodable calldata is denied unless explicitly permitted |
+| Unpriced actions fail closed | A USD limit with no resolvable price denies |
+| No double payments | Authorizations persisted pre-flight; conflicts reconcile, never repay |
+| Secrets never surface | No accessor returns key material; logs and audit records are redacted |
+| External content is data | Tool and API responses cannot alter policy |
+
+---
+
+## Live and mainnet warnings
+
+- The default network is **Coston2**. Testnet coins have no value.
+- Development signers are **blocked on mainnet** unless `FLARE_AGENT_ALLOW_MAINNET=true`.
+- The hosted ProofRails x402 path is **Flare mainnet, chain 14, real USD₮0**. A
+  successful paid request is an irreversible settlement.
+- `npm test` never touches the network and never spends. Live tests are opt-in
+  behind `LIVE_COSTON2_TESTS`, `LIVE_PROOFRAILS_TESTS` and `LIVE_XRPL_TESTS`, and
+  the ones included are read-only.
+- The runtime never funds a wallet.
+
+---
+
+## Testing
+
+```bash
+npm test              # unit and integration tests, offline, safe
+npm run typecheck
+npm run lint
+npm run build
+npm run verify        # format check + lint + typecheck + test + build
+
+# Read-only. Spends nothing.
+LIVE_COSTON2_TESTS=true    npm run test:live
+LIVE_XRPL_TESTS=true       npm run test:live
+LIVE_PROOFRAILS_TESTS=true npm run test:live
+
+# The only test that moves value: funds throwaway accounts from the XRPL
+# testnet faucet and sends real testnet XRP, then verifies the result on the
+# ledger. Worthless coins, but genuinely signed and submitted.
+LIVE_XRPL_EXECUTE_TESTS=true    npm run test:live
+LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live
+
+# SPENDS REAL MONEY: 0.001 USD₮0 on Flare mainnet per run. Two gates on purpose.
+LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live
+```
+
+Those last two are the strongest evidence in this repository, because they are
+checked by something other than a mock the author wrote: the XRP Ledger and the
+Coston2 chain state.
+
+The Coston2 suite needs a funded account. Set `FLARE_AGENT_EVM_PRIVATE_KEY`, or
+fund one from the public Hardhat developer accounts, which hold C2FLR on Coston2.
+
+Examples:
+
+```bash
+npm run example:basic             # live Coston2 reads, dry run
+npm run example:give-claude-10    # the canonical demo, fully mocked
+npm run example:x402              # x402 + ProofRails, mocked; LIVE=1 for mainnet
+npm run example:xrp               # live Coston2 + XRPL testnet, prepare-only
+npm run example:fcc               # FCC tool registration, mocked proxy
+```
+
+---
+
+## Current limitations
+
+Real ones only.
+
+- **Protocol Managed Wallets are not integrated.** PMW is documented as part of
+  FCC but is not currently available as a stable public integration. The
+  `ExternalChainSigner` interface exists as the extension point; no adapter is
+  shipped, and none is faked. See [`docs/fcc.md`](docs/fcc.md).
+- **The Turnkey adapter is not live-tested.** No Turnkey credentials were
+  available. It targets the current supported SDK mechanism, and its
+  configuration and missing-package failure modes are covered by tests.
+- **Smart Account memo encoders are fixture-tested, not executed end to end.**
+  Reads are verified live against Coston2. A full direct-minting run needs a
+  funded XRPL account and a live executor, neither of which was available.
+- **FDC proof generation is not performed.** `prepareExecuteMinting` builds the
+  call; obtaining the attestation is an FDC round trip this runtime does not do
+  for you.
+- **`node:sqlite` is a Node built-in still marked experimental.** Node ≥ 22.5 is
+  required. If it cannot be loaded the runtime falls back to the in-memory store
+  with a warning, and cumulative limits then last only for the process lifetime.
+- **No social login.** The signer architecture is compatible with embedded
+  wallets, passkeys and OAuth-backed providers, and the extension point is
+  documented — but nothing of the sort is implemented, so nothing claims to be.
+- **DeFi integrations are generic.** ERC-20 and ERC-4626 shapes plus
+  ABI-configurable calls. No specific Flare dApp addresses are baked in, because
+  stale addresses are worse than none.
+
+## License
+
+MIT. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for upstream
+attribution.

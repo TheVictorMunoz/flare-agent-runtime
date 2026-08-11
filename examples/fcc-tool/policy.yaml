@@ -1,0 +1,36 @@
+# Policy for the FCC tool example.
+
+agent:
+  name: fcc-example
+
+networks:
+  - coston2
+
+spending:
+  perAsset: {}
+
+contracts:
+  default: deny
+  allow: []
+  block: []
+  allowUndecodable: false
+
+fcc:
+  enabled: true
+  allowedExtensions:
+    - weather
+  allowedDomains: []
+
+x402:
+  enabled: true
+  maxPaymentUsd: "0.05"
+  allowedDomains: []
+
+approval:
+  requiredAboveUnits: {}
+  requireForActionTypes: []
+  expiryMinutes: 30
+
+simulation:
+  requireForEvmWrites: false
+  allowFailureOverride: false

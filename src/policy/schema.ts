@@ -1,0 +1,241 @@
+/**
+ * Owner policy schema.
+ *
+ * This file is the owner's authority document. It is loaded once, validated
+ * strictly, and thereafter treated as immutable by the runtime. Nothing on the
+ * agent-facing surface can mutate it — see `docs/security.md`.
+ *
+ * Every list defaults to the restrictive interpretation: an absent allowlist for
+ * contracts means "no contracts", not "all contracts".
+ */
+
+import { z } from 'zod';
+
+const decimalString = z.string().regex(/^\d+(\.\d+)?$/, 'must be a non-negative decimal string');
+
+const baseUnits = z.string().regex(/^\d+$/, 'must be a non-negative integer of base units');
+
+const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'must be a 0x-prefixed 20-byte address');
+
+const networkName = z.enum(['flare', 'coston2', 'songbird', 'coston']);
+
+/** Per-asset deterministic limits that need no oracle. */
+const assetLimitSchema = z
+  .object({
+    /** `<network>:native` or `<network>:<token address>`. */
+    perTransactionUnits: baseUnits.optional(),
+    dailyUnits: baseUnits.optional(),
+    totalUnits: baseUnits.optional(),
+  })
+  .strict();
+
+const contractRuleSchema = z
+  .object({
+    address,
+    /**
+     * Canonical signatures, e.g. `deposit(uint256,address)`. An entry of `"*"`
+     * allows every method on the contract, which should be rare.
+     */
+    methods: z.array(z.string().min(1)).min(1),
+    description: z.string().optional(),
+  })
+  .strict();
+
+const rateLimitSchema = z
+  .object({
+    windowMinutes: z.number().int().positive(),
+    maxActions: z.number().int().positive(),
+    maxUsd: decimalString.optional(),
+  })
+  .strict();
+
+export const policySchema = z
+  .object({
+    /** Free-form label for the authority grant. */
+    agent: z
+      .object({
+        name: z.string().default('agent'),
+        /** ISO-8601. After this instant every write is denied. */
+        expiresAt: z.string().datetime({ offset: true }).optional(),
+        description: z.string().optional(),
+      })
+      .strict()
+      .default({ name: 'agent' }),
+
+    /** Networks the agent may touch at all. */
+    networks: z.array(networkName).min(1),
+
+    assets: z
+      .object({
+        /** Symbols or token addresses. Absent means "no restriction by asset". */
+        allowed: z.array(z.string().min(1)).optional(),
+        blocked: z.array(z.string().min(1)).default([]),
+      })
+      .strict()
+      .default({ blocked: [] }),
+
+    spending: z
+      .object({
+        perTransactionUsd: decimalString.optional(),
+        dailyUsd: decimalString.optional(),
+        totalUsd: decimalString.optional(),
+        /** Deterministic unit limits keyed by `<network>:native` or `<network>:<token>`. */
+        perAsset: z.record(z.string(), assetLimitSchema).default({}),
+      })
+      .strict()
+      .default({ perAsset: {} }),
+
+    recipients: z
+      .object({
+        default: z.enum(['allow', 'deny']).default('allow'),
+        allow: z.array(z.string().min(1)).default([]),
+        block: z.array(z.string().min(1)).default([]),
+      })
+      .strict()
+      .default({ default: 'allow', allow: [], block: [] }),
+
+    contracts: z
+      .object({
+        /** `deny` means only listed contract+method pairs are callable. */
+        default: z.enum(['allow', 'deny']).default('deny'),
+        allow: z.array(contractRuleSchema).default([]),
+        block: z.array(address).default([]),
+        /**
+         * Whether calldata the runtime cannot decode may be executed.
+         * Defaults to false: unknown actions fail closed.
+         */
+        allowUndecodable: z.boolean().default(false),
+      })
+      .strict()
+      .default({ default: 'deny', allow: [], block: [], allowUndecodable: false }),
+
+    rateLimits: z.array(rateLimitSchema).default([]),
+
+    /**
+     * Fee and gas ceilings.
+     *
+     * These carry non-null defaults deliberately. Before B3-02 they were
+     * optional and unset meant unbounded, so a caller supplying
+     * `gas: 10_000_000` with `maxFeePerGas: 1e18` could have a signature
+     * produced for a transaction whose fee alone was millions of FLR. The
+     * defaults below are generous enough for ordinary Flare traffic and bound
+     * the catastrophic case; tighten them for production agents.
+     */
+    gas: z
+      .object({
+        /** ~5000 gwei. Flare base fees are orders of magnitude below this. */
+        maxFeePerGasWei: baseUnits.default('5000000000000'),
+        /** Roughly a full block. */
+        maxGasLimit: baseUnits.default('15000000'),
+        /** Hard cap on gas * maxFeePerGas for a single transaction: 10 FLR. */
+        maxTransactionFeeWei: baseUnits.default('10000000000000000000'),
+      })
+      .strict()
+      .default({
+        maxFeePerGasWei: '5000000000000',
+        maxGasLimit: '15000000',
+        maxTransactionFeeWei: '10000000000000000000',
+      }),
+
+    x402: z
+      .object({
+        enabled: z.boolean().default(true),
+        maxPaymentUsd: decimalString.optional(),
+        /** Deterministic cap keyed by lowercase token address. */
+        maxPaymentUnits: z.record(z.string(), baseUnits).default({}),
+        allowedDomains: z.array(z.string().min(1)).default([]),
+        allowedRecipients: z.array(address).default([]),
+        allowedFacilitators: z.array(address).default([]),
+        allowedTokens: z.array(address).default([]),
+        allowedNetworks: z.array(z.string().min(1)).default([]),
+        /** Reject a challenge that does not name a facilitator. */
+        requireFacilitator: z.boolean().default(false),
+        /** Reject a challenge whose validity window exceeds this many seconds. */
+        maxValiditySeconds: z.number().int().positive().default(3600),
+        dailyUsd: decimalString.optional(),
+      })
+      .strict()
+      .default({
+        enabled: true,
+        maxPaymentUnits: {},
+        allowedDomains: [],
+        allowedRecipients: [],
+        allowedFacilitators: [],
+        allowedTokens: [],
+        allowedNetworks: [],
+        requireFacilitator: false,
+        maxValiditySeconds: 3600,
+      }),
+
+    xrpl: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** Whole XRP as a decimal string. */
+        maxAmountXrp: decimalString.optional(),
+        dailyAmountXrp: decimalString.optional(),
+        allowedDestinations: z.array(z.string().min(1)).default([]),
+        blockedDestinations: z.array(z.string().min(1)).default([]),
+        /** Require the destination to be a registered Smart Account provider wallet. */
+        requireSmartAccountDestination: z.boolean().default(false),
+        allowedNetworks: z.array(z.enum(['mainnet', 'testnet', 'devnet'])).default(['testnet']),
+      })
+      .strict()
+      .default({
+        enabled: true,
+        allowedDestinations: [],
+        blockedDestinations: [],
+        requireSmartAccountDestination: false,
+        allowedNetworks: ['testnet'],
+      }),
+
+    fcc: z
+      .object({
+        enabled: z.boolean().default(true),
+        allowedExtensions: z.array(z.string().min(1)).default([]),
+        allowedDomains: z.array(z.string().min(1)).default([]),
+      })
+      .strict()
+      .default({ enabled: true, allowedExtensions: [], allowedDomains: [] }),
+
+    approval: z
+      .object({
+        requiredAboveUsd: decimalString.optional(),
+        /** Unit thresholds keyed by `<network>:native` or `<network>:<token>`. */
+        requiredAboveUnits: z.record(z.string(), baseUnits).default({}),
+        /** Action types that always need a human. */
+        requireForActionTypes: z.array(z.string().min(1)).default([]),
+        /** How long a created approval stays valid. */
+        expiryMinutes: z.number().int().positive().default(30),
+        /** Require approval when no USD price could be resolved. */
+        requireWhenUnpriced: z.boolean().default(false),
+      })
+      .strict()
+      .default({
+        requiredAboveUnits: {},
+        requireForActionTypes: [],
+        expiryMinutes: 30,
+        requireWhenUnpriced: false,
+      }),
+
+    simulation: z
+      .object({
+        /** Block EVM writes that fail simulation. */
+        requireForEvmWrites: z.boolean().default(true),
+        /**
+         * Whether an explicit per-call override may execute a transaction whose
+         * simulation failed. Off by default; the override is separately gated.
+         */
+        allowFailureOverride: z.boolean().default(false),
+      })
+      .strict()
+      .default({ requireForEvmWrites: true, allowFailureOverride: false }),
+  })
+  .strict();
+
+export type PolicyInput = z.input<typeof policySchema>;
+export type Policy = z.output<typeof policySchema>;
+
+/** Validate a parsed object into a Policy, with precise field errors. */
+export function parsePolicy(value: unknown): Policy {
+  return policySchema.parse(value);
+}

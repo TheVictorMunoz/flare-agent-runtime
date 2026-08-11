@@ -1,0 +1,81 @@
+{
+  "name": "flare-agent-runtime",
+  "version": "0.1.0",
+  "description": "Permissioned economic authority for AI agents across Flare, XRP, x402 paid services and confidential compute. Policy enforcement lives outside the LLM.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/server.d.ts",
+      "import": "./dist/mcp/server.js"
+    }
+  },
+  "bin": {
+    "flare-agent": "./bin/flare-agent.mjs",
+    "flare-agent-mcp": "./bin/flare-agent-mcp.mjs"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "skills",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"examples/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"examples/**/*.ts\"",
+    "test": "npm run check:platform && vitest run --project unit",
+    "test:watch": "vitest --project unit",
+    "test:live": "vitest run --project live",
+    "verify": "npm run check:platform && npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
+    "mcp": "node --no-warnings bin/flare-agent-mcp.mjs",
+    "cli": "node --no-warnings bin/flare-agent.mjs",
+    "example:basic": "tsx examples/basic-agent/index.ts",
+    "example:x402": "tsx examples/x402-proofrails/index.ts",
+    "example:xrp": "tsx examples/xrp-smart-account/index.ts",
+    "example:fcc": "tsx examples/fcc-tool/index.ts",
+    "example:give-claude-10": "tsx examples/give-claude-10/index.ts",
+    "check:platform": "node scripts/check-platform.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "viem": "^2.55.11",
+    "xrpl": "^5.0.0",
+    "yaml": "^2.8.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@typescript-eslint/eslint-plugin": "^8.46.0",
+    "@typescript-eslint/parser": "^8.46.0",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  },
+  "keywords": [
+    "flare",
+    "xrpl",
+    "x402",
+    "proofrails",
+    "fassets",
+    "fxrp",
+    "smart-accounts",
+    "mcp",
+    "agent",
+    "wallet-policy"
+  ]
+}

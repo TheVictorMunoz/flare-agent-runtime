@@ -1,0 +1,49 @@
+# Policy for the mocked x402 example.
+#
+# The challenge in the example claims Flare mainnet (eip155:14), which is what
+# the hosted ProofRails path really uses, so `flare` appears in `networks`. The
+# example still runs against a local fake server and spends nothing.
+
+agent:
+  name: x402-example
+
+networks:
+  - coston2
+  - flare
+
+spending:
+  perAsset: {}
+
+contracts:
+  default: deny
+  allow: []
+  block: []
+  allowUndecodable: false
+
+x402:
+  enabled: true
+  # 0.001 USD₮0 is the documented validated amount; this cap leaves headroom
+  # without permitting anything meaningful.
+  maxPaymentUsd: "0.05"
+  allowedDomains:
+    - app.proofrails.com
+  allowedRecipients:
+    - "0x0A617D605a1010a74B8dA756E48D75bCef110ef4"
+  allowedFacilitators:
+    - "0xa78F15ee5a1Ff1D89F6AD782a5f9b81f7C2aA4aE"
+  allowedTokens:
+    - "0xe7cd86e13AC4309349F30B3435a9d337750fC82D"
+  allowedNetworks:
+    - "eip155:14"
+  requireFacilitator: true
+  maxValiditySeconds: 3600
+  dailyUsd: "0.25"
+
+approval:
+  requiredAboveUnits: {}
+  requireForActionTypes: []
+  expiryMinutes: 30
+
+simulation:
+  requireForEvmWrites: false
+  allowFailureOverride: false

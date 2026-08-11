@@ -1,0 +1,15 @@
+{
+  "$comment": "MCP configuration for Claude Code and Cursor. This file targets the repository itself: run `npm run build` first so dist/ exists. If you installed flare-agent-runtime as a dependency instead, change args to ['./node_modules/flare-agent-runtime/bin/flare-agent-mcp.mjs']. Cursor uses the same shape in .cursor/mcp.json.",
+  "mcpServers": {
+    "flare-agent-runtime": {
+      "command": "node",
+      "args": ["./bin/flare-agent-mcp.mjs"],
+      "env": {
+        "FLARE_AGENT_NETWORK": "coston2",
+        "FLARE_AGENT_POLICY": "./agent-policy.yaml",
+        "FLARE_AGENT_STORE": ".flare-agent/runtime.db",
+        "FLARE_AGENT_LOG_LEVEL": "warn"
+      }
+    }
+  }
+}

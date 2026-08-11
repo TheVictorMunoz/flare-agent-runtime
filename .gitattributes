@@ -1,0 +1,6 @@
+# Normalise line endings. CI runs on both ubuntu-latest and windows-latest, and
+# prettier --check fails on a mismatch, so the repository stores LF and lets Git
+# convert on checkout.
+* text=auto eol=lf
+*.png binary
+*.zip binary

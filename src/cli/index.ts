@@ -1,0 +1,492 @@
+/**
+ * CLI.
+ *
+ * This is the owner's console. It is the only place approvals can be granted,
+ * which is what keeps approval out of the agent's reach: the agent talks to the
+ * MCP server, the owner talks to this.
+ *
+ * Approving is explicit and per-id. There is no "approve everything" mode and no
+ * interactive prompt inside the agent process.
+ */
+
+import { readFileSync } from 'node:fs';
+import { describeError } from '../core/errors.js';
+import { safeStringify } from '../core/json.js';
+import { redact } from '../core/redact.js';
+import type { Address, Hex } from '../core/types.js';
+import { isFlareNetworkName, type FlareNetworkName } from '../flare/chains.js';
+import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
+import { MEMO_OPCODE } from '../smart-accounts/index.js';
+
+const USAGE = `flare-agent — owner console for the Flare Agent Runtime
+
+Usage:
+  flare-agent <command> [options]
+
+Global options:
+  --policy <path>        Policy file (default: ./agent-policy.yaml)
+  --network <name>       flare | coston2 | songbird | coston (default: coston2)
+  --store <path>         SQLite path (default: .flare-agent/runtime.db)
+  --json                 Machine-readable output only
+
+Commands:
+  status                              Network, signers, addresses, store
+  balances [address]                  Native balance, plus tokens listed with --token
+  ftso <feed>                         Read an FTSO feed, e.g. FLR/USD
+  resolve <name>                      Resolve a Flare protocol contract by registry name
+
+  policy show                         Print the policy currently in force
+
+  simulate --file <action.json>       Simulate an action described in JSON
+  evaluate --file <action.json>       Evaluate an action against policy
+  execute  --file <action.json>       Run the full pipeline for an action
+
+  approvals list [--status <s>]       List approval requests
+  approvals show <id>                 Show one approval request in full
+  approvals approve <id>              Grant approval (owner only)
+  approvals reject <id>               Reject approval (owner only)
+
+  x402 inspect <url> [--method M] [--body-file F]
+  x402 fetch   <url> [--method M] [--body-file F] [--reference R] [--idempotency-key K]
+  x402 payments                       Recorded payments and their settlement state
+
+  proofrails receipt <id>             Receipt state
+  proofrails wait <id>                Poll until anchored or failed
+  proofrails verify <id>              Verify evidence and report every check
+
+  smart-account lookup <xrpl-address>
+  smart-account prepare <xrpl-address> --drops <n> [--opcode 0xFE|0xFF] [--uop-hash 0x..]
+
+  fassets status
+  fassets prepare-mint --lots <n> [--agent <address>]
+  fassets prepare-redeem --lots <n> --to <xrpl-address>
+
+  workflows list [--status <s>]
+  workflows show <id>
+
+  audit [--limit <n>]                 Recent audit records
+  mcp                                 Run the MCP server on stdio
+
+Environment:
+  FLARE_AGENT_EVM_PRIVATE_KEY   development EVM signer (testnet only unless FLARE_AGENT_ALLOW_MAINNET=true)
+  FLARE_AGENT_XRPL_SEED         development XRPL signer
+  FLARE_AGENT_ALLOW_MAINNET     set to "true" to permit development signers on mainnet
+  PROOFRAILS_API_KEY            enables ProofRails write routes
+`;
+
+interface ParsedArgs {
+  command: string[];
+  flags: Record<string, string | boolean>;
+}
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  const command: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (!token) continue;
+    if (token.startsWith('--')) {
+      const name = token.slice(2);
+      const next = argv[index + 1];
+      if (next && !next.startsWith('--')) {
+        flags[name] = next;
+        index += 1;
+      } else {
+        flags[name] = true;
+      }
+    } else {
+      command.push(token);
+    }
+  }
+  return { command, flags };
+}
+
+function print(value: unknown, json: boolean): void {
+  if (json || typeof value !== 'string') {
+    process.stdout.write(`${safeStringify(redact(value), 2)}\n`);
+  } else {
+    process.stdout.write(`${value}\n`);
+  }
+}
+
+function flagString(flags: ParsedArgs['flags'], name: string): string | undefined {
+  const value = flags[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function readJsonFile(path: string): unknown {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+/** Human-readable rendering of an approval request. */
+function renderApproval(record: {
+  id: string;
+  actionType: string;
+  status: string;
+  reasons: string[];
+  actionHash: string;
+  createdAt: string;
+  expiresAt: string;
+  summary: Record<string, unknown>;
+}): string {
+  const summary = record.summary;
+  const lines = [
+    `Approval ${record.id}`,
+    `  status        ${record.status}`,
+    `  action        ${record.actionType}`,
+    `  network       ${String(summary['network'] ?? '-')}`,
+    `  amount        ${String(summary['amount'] ?? '-')} base units of ${String(summary['asset'] ?? '-')}`,
+    `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${String(summary['usdValue'])}`}`,
+    `  destination   ${String(summary['destination'] ?? '-')}`,
+    `  contract      ${String(summary['contract'] ?? '-')}`,
+    `  function      ${String(summary['functionName'] ?? '-')}`,
+    `  endpoint      ${String(summary['endpoint'] ?? '-')}`,
+    `  facilitator   ${String(summary['facilitator'] ?? '-')}`,
+    `  action hash   ${record.actionHash}`,
+    `  created       ${record.createdAt}`,
+    `  expires       ${record.expiresAt}`,
+    `  required because:`,
+    ...record.reasons.map((reason) => `    - ${reason}`),
+  ];
+  return lines.join('\n');
+}
+
+async function withRuntime<T>(
+  flags: ParsedArgs['flags'],
+  fn: (runtime: FlareAgentRuntime) => Promise<T>,
+): Promise<T> {
+  const networkFlag = flagString(flags, 'network') ?? 'coston2';
+  if (!isFlareNetworkName(networkFlag)) {
+    throw new Error(`Unknown network ${networkFlag}`);
+  }
+  const runtime = await createFlareAgentRuntime({
+    network: networkFlag as FlareNetworkName,
+    policy: flagString(flags, 'policy') ?? './agent-policy.yaml',
+    store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
+    logLevel: flags['json'] ? 'silent' : 'warn',
+  });
+  try {
+    return await fn(runtime);
+  } finally {
+    await runtime.close();
+  }
+}
+
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const { command, flags } = parseArgs(argv);
+  const json = flags['json'] === true;
+  const [head, ...rest] = command;
+
+  if (!head || head === 'help' || flags['help']) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+
+  try {
+    switch (head) {
+      case 'status':
+        print(await withRuntime(flags, (runtime) => runtime.status()), true);
+        return 0;
+
+      case 'balances': {
+        const result = await withRuntime(flags, async (runtime) => {
+          const address =
+            (rest[0] as Address | undefined) ?? ((await runtime.wallet.evmAddress()) as Address);
+          if (!address) throw new Error('No address given and no EVM signer configured');
+          const native = await runtime.flare.getNativeBalance(address);
+          const tokenFlag = flagString(flags, 'token');
+          const tokens = tokenFlag
+            ? await Promise.all(
+                tokenFlag
+                  .split(',')
+                  .map((token) => runtime.flare.getTokenBalance(token.trim() as Address, address)),
+              )
+            : [];
+          return { address, native, tokens };
+        });
+        print(result, true);
+        return 0;
+      }
+
+      case 'ftso': {
+        const feed = rest[0];
+        if (!feed) throw new Error('Usage: flare-agent ftso <feed>, e.g. FLR/USD');
+        print(await withRuntime(flags, (runtime) => runtime.flare.ftso.getFeed(feed)), true);
+        return 0;
+      }
+
+      case 'resolve': {
+        const name = rest[0];
+        if (!name) throw new Error('Usage: flare-agent resolve <registry name>');
+        print(
+          await withRuntime(flags, async (runtime) => ({
+            name,
+            address: await runtime.flare.registry.address(name),
+          })),
+          true,
+        );
+        return 0;
+      }
+
+      case 'policy': {
+        if (rest[0] !== 'show') throw new Error('Usage: flare-agent policy show');
+        print(await withRuntime(flags, async (runtime) => runtime.effectiveLimits()), true);
+        return 0;
+      }
+
+      case 'simulate':
+      case 'evaluate':
+      case 'execute': {
+        const file = flagString(flags, 'file');
+        if (!file) throw new Error(`Usage: flare-agent ${head} --file <action.json>`);
+        const action = readJsonFile(file) as Parameters<FlareAgentRuntime['prepare']>[0];
+        const result = await withRuntime(flags, async (runtime) => {
+          if (head === 'simulate') return runtime.simulate(action);
+          if (head === 'evaluate') return runtime.evaluate(action);
+          return runtime.execute(action, {
+            ...(flagString(flags, 'idempotency-key')
+              ? { idempotencyKey: flagString(flags, 'idempotency-key') as string }
+              : {}),
+            ...(flagString(flags, 'approval-id')
+              ? { approvalId: flagString(flags, 'approval-id') as string }
+              : {}),
+          });
+        });
+        print(result, true);
+        return 0;
+      }
+
+      case 'approvals': {
+        const [sub, id] = rest;
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'list' || sub === undefined) {
+            const status = flagString(flags, 'status') as
+              'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | undefined;
+            const records = await runtime.owner.approvals.list(status);
+            if (json) {
+              print(records, true);
+            } else if (records.length === 0) {
+              print('No approval requests.', false);
+            } else {
+              for (const record of records) {
+                print(
+                  renderApproval(record as unknown as Parameters<typeof renderApproval>[0]),
+                  false,
+                );
+                print('', false);
+              }
+            }
+            return 0;
+          }
+          if (!id) throw new Error(`Usage: flare-agent approvals ${sub} <id>`);
+          if (sub === 'show') {
+            const record = await runtime.owner.approvals.get(id);
+            if (!record) throw new Error(`No approval with id ${id}`);
+            print(
+              json
+                ? record
+                : renderApproval(record as unknown as Parameters<typeof renderApproval>[0]),
+              json,
+            );
+            return 0;
+          }
+          if (sub === 'approve') {
+            const record = await runtime.owner.approvals.approve(id, 'cli');
+            print(
+              json
+                ? record
+                : `Approved ${record.id}. The agent may now execute this exact action once.`,
+              json,
+            );
+            return 0;
+          }
+          if (sub === 'reject') {
+            const record = await runtime.owner.approvals.reject(id, 'cli');
+            print(json ? record : `Rejected ${record.id}.`, json);
+            return 0;
+          }
+          throw new Error('Usage: flare-agent approvals list|show|approve|reject');
+        });
+      }
+
+      case 'x402': {
+        const [sub, url] = rest;
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'payments') {
+            print(await runtime.x402.listPayments(50), true);
+            return 0;
+          }
+          if (!url) throw new Error('Usage: flare-agent x402 inspect|fetch <url>');
+          const bodyFile = flagString(flags, 'body-file');
+          const init = {
+            ...(flagString(flags, 'method')
+              ? { method: flagString(flags, 'method') as string }
+              : {}),
+            ...(bodyFile ? { body: readJsonFile(bodyFile) } : {}),
+            ...(flagString(flags, 'reference')
+              ? { reference: flagString(flags, 'reference') as string }
+              : {}),
+            ...(flagString(flags, 'idempotency-key')
+              ? { idempotencyKey: flagString(flags, 'idempotency-key') as string }
+              : {}),
+          };
+          if (sub === 'inspect') {
+            print(await runtime.x402.inspect(url, init), true);
+            return 0;
+          }
+          if (sub === 'fetch') {
+            const result = await runtime.x402.fetch(url, init);
+            print(
+              {
+                status: result.response.status,
+                data: result.data,
+                payment: result.payment,
+                evidence: result.evidence,
+              },
+              true,
+            );
+            return 0;
+          }
+          throw new Error('Usage: flare-agent x402 inspect|fetch|payments');
+        });
+      }
+
+      case 'proofrails': {
+        const [sub, id] = rest;
+        if (!sub || !id) throw new Error('Usage: flare-agent proofrails receipt|wait|verify <id>');
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'verify') {
+            print(await runtime.verifyEvidence(id), true);
+            return 0;
+          }
+          if (!runtime.proofrails) throw new Error('ProofRails is not enabled on this runtime');
+          if (sub === 'receipt') {
+            print(await runtime.proofrails.getReceipt(id), true);
+            return 0;
+          }
+          if (sub === 'wait') {
+            print(await runtime.proofrails.waitForReceipt(id), true);
+            return 0;
+          }
+          throw new Error('Usage: flare-agent proofrails receipt|wait|verify <id>');
+        });
+      }
+
+      case 'smart-account': {
+        const [sub, xrplAccount] = rest;
+        if (!sub || !xrplAccount) {
+          throw new Error('Usage: flare-agent smart-account lookup|prepare <xrpl-address>');
+        }
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'lookup') {
+            print(await runtime.smartAccounts.lookup(xrplAccount), true);
+            return 0;
+          }
+          if (sub === 'prepare') {
+            const drops = flagString(flags, 'drops');
+            if (!drops) throw new Error('smart-account prepare needs --drops <n>');
+            const status = await runtime.status();
+            const action = await runtime.smartAccounts.prepareInstruction({
+              xrplAccount,
+              xrplNetwork: status['xrplNetwork'] as 'mainnet' | 'testnet' | 'devnet',
+              amountDrops: drops,
+              opcode: (flagString(flags, 'opcode') ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as
+                '0xFE' | '0xFF',
+              ...(flagString(flags, 'uop-hash')
+                ? { userOperationHash: flagString(flags, 'uop-hash') as Hex }
+                : {}),
+            });
+            print(await runtime.prepareXrplPayment(action), true);
+            return 0;
+          }
+          throw new Error('Usage: flare-agent smart-account lookup|prepare');
+        });
+      }
+
+      case 'fassets': {
+        const [sub] = rest;
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'status' || sub === undefined) {
+            print(
+              {
+                settings: await runtime.fassets.getSettings(),
+                agents: await runtime.fassets.availableAgents(0n, 10n),
+                directMintingPaymentAddress: await runtime.fassets.directMintingPaymentAddress(),
+              },
+              true,
+            );
+            return 0;
+          }
+          const lots = flagString(flags, 'lots');
+          if (!lots) throw new Error(`flare-agent fassets ${sub} needs --lots <n>`);
+          if (sub === 'prepare-mint') {
+            const action = await runtime.fassets.prepareReserveCollateral({
+              lots: BigInt(lots),
+              ...(flagString(flags, 'agent')
+                ? { agentVault: flagString(flags, 'agent') as Address }
+                : {}),
+            });
+            print({ action, evaluation: await runtime.evaluate(action) }, true);
+            return 0;
+          }
+          if (sub === 'prepare-redeem') {
+            const to = flagString(flags, 'to');
+            if (!to) throw new Error('fassets prepare-redeem needs --to <xrpl-address>');
+            const action = await runtime.fassets.prepareRedeem({
+              lots: BigInt(lots),
+              redeemerUnderlyingAddress: to,
+            });
+            print({ action, evaluation: await runtime.evaluate(action) }, true);
+            return 0;
+          }
+          throw new Error('Usage: flare-agent fassets status|prepare-mint|prepare-redeem');
+        });
+      }
+
+      case 'workflows': {
+        const [sub, id] = rest;
+        return withRuntime(flags, async (runtime) => {
+          if (sub === 'show') {
+            if (!id) throw new Error('Usage: flare-agent workflows show <id>');
+            print(await runtime.workflows.get(id), true);
+            return 0;
+          }
+          const status = flagString(flags, 'status') as
+            'pending' | 'running' | 'completed' | 'failed' | 'needs_reconciliation' | undefined;
+          print(await runtime.workflows.list(status), true);
+          return 0;
+        });
+      }
+
+      case 'audit': {
+        const limit = Number.parseInt(flagString(flags, 'limit') ?? '20', 10);
+        print(await withRuntime(flags, (runtime) => runtime.audit.list(limit)), true);
+        return 0;
+      }
+
+      case 'mcp': {
+        const networkFlag = flagString(flags, 'network') ?? 'coston2';
+        if (!isFlareNetworkName(networkFlag)) throw new Error(`Unknown network ${networkFlag}`);
+        const runtime = await createFlareAgentRuntime({
+          network: networkFlag as FlareNetworkName,
+          policy: flagString(flags, 'policy') ?? './agent-policy.yaml',
+          store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
+          // stdout is the MCP transport; logs must not touch it.
+          logLevel: 'warn',
+        });
+        const { startStdioServer } = await import('../mcp/server.js');
+        await startStdioServer(runtime);
+        return 0;
+      }
+
+      default:
+        process.stderr.write(`Unknown command: ${head}\n\n${USAGE}`);
+        return 1;
+    }
+  } catch (error) {
+    const described = describeError(error);
+    process.stderr.write(`${safeStringify(redact(described), 2)}\n`);
+    return 1;
+  }
+}

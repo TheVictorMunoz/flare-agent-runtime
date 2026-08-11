@@ -1,0 +1,778 @@
+/**
+ * Runtime assembly.
+ *
+ * `createFlareAgentRuntime` wires the pieces together and exposes two clearly
+ * separated surfaces:
+ *
+ *   runtime.*        capabilities an agent may use
+ *   runtime.owner.*  capabilities only the owner may use (approve, reject)
+ *
+ * The MCP server exposes the first and never the second.
+ */
+
+import { normalizeAction, type ActionInput } from './actions/normalize.js';
+import { actionHash } from './actions/hash.js';
+import { isEvmAction, movesValue, type AgentAction, type EvmAction } from './actions/types.js';
+import { AuditLog } from './core/audit.js';
+import { systemClock, type Clock } from './core/clock.js';
+import {
+  ConfigurationError,
+  SignerUnavailableError,
+  UnsupportedActionError,
+} from './core/errors.js';
+import { createLogger, silentLogger, type Logger } from './core/logger.js';
+import type { Address, Hex, JsonObject } from './core/types.js';
+import { FAssets } from './fassets/index.js';
+import { FccAdapter, createFccTool, type FccAdapterOptions } from './fcc/adapter.js';
+import { isFlareNetworkName, networkConfig, type FlareNetworkName } from './flare/chains.js';
+import { FlareClient } from './flare/client.js';
+import { FlareExecutor, type EvmExecutionResult } from './flare/executor.js';
+import { DEFAULT_FTSO_FEEDS } from './flare/ftso.js';
+import { openStore, type Store, type StoreConfig } from './persistence/index.js';
+import { ApprovalManager } from './policy/approvals.js';
+import {
+  PolicyEngine,
+  type Evaluation,
+  type EvaluationContext,
+  type SimulationSummary,
+} from './policy/engine.js';
+import { loadPolicy, type PolicySource } from './policy/load.js';
+import {
+  ChainedPriceResolver,
+  DEFAULT_STABLECOIN_PRICES,
+  FtsoPriceResolver,
+  NullPriceResolver,
+  StaticPriceResolver,
+  type PriceResolver,
+} from './policy/price.js';
+import type { Policy } from './policy/schema.js';
+import { ProofRailsClient } from './proofrails/client.js';
+import { EvidenceVerifier } from './proofrails/verify.js';
+import type { EvidenceVerification } from './proofrails/types.js';
+import { DevEvmSigner } from './signers/evm-dev.js';
+import { DevXrplSigner } from './signers/xrpl-dev.js';
+import type { EvmSigner, XrplSigner } from './signers/types.js';
+import { SmartAccounts } from './smart-accounts/index.js';
+import {
+  ToolRegistry,
+  movesValueByRisk,
+  type RegisteredTool,
+  type ToolContext,
+} from './tools/registry.js';
+import { AgentWallet, type AuthorizationGrant } from './wallet/agent-wallet.js';
+import { WorkflowEngine } from './workflow/engine.js';
+import { X402Client } from './x402/client.js';
+import { XrplClient, type XrplNetwork } from './xrpl/client.js';
+
+export interface CreateRuntimeOptions {
+  /** Flare network for EVM operations. Defaults to `coston2`. */
+  network?: FlareNetworkName;
+  rpcUrl?: string;
+  /** Policy file path or literal policy object. Required. */
+  policy: PolicySource;
+  evmSigner?: EvmSigner;
+  xrplSigner?: XrplSigner;
+  /** Persistence. Defaults to a SQLite file under `.flare-agent/`. */
+  store?: StoreConfig;
+  /** Price resolution. Defaults to FTSO plus a USD-stablecoin pin. */
+  priceResolver?: PriceResolver;
+  /** Static USD prices merged into the default resolver chain. */
+  staticPrices?: Record<string, string>;
+  proofrails?: {
+    enabled?: boolean;
+    baseUrl?: string;
+    apiKey?: string;
+  };
+  xrpl?: {
+    network?: XrplNetwork;
+    endpoint?: string;
+  };
+  logger?: Logger;
+  logLevel?: 'debug' | 'info' | 'warn' | 'error' | 'silent';
+  clock?: Clock;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ExecuteOptions extends EvaluationContext {
+  idempotencyKey?: string;
+  approvalId?: string;
+  taskId?: string;
+  waitForReceipt?: boolean;
+  timeoutMs?: number;
+  /** Skip simulation. Only honoured when policy allows it. */
+  skipSimulation?: boolean;
+}
+
+export interface ExecuteResult {
+  actionId: string;
+  actionHash: Hex;
+  decision: Evaluation['decision'];
+  transactionHash?: string;
+  status: string;
+  explorerUrl?: string;
+  simulation?: SimulationSummary;
+  receipt?: JsonObject;
+  usdValue?: string | null;
+}
+
+export interface PrepareResult {
+  action: AgentAction;
+  actionHash: Hex;
+  /** The transaction that would be sent, for EVM actions. */
+  transaction?: { to: Address; data: Hex; value: string; chainId: number; from: Address };
+}
+
+/** Everything the runtime exposes. */
+export class FlareAgentRuntime {
+  readonly network: FlareNetworkName;
+  readonly flare: FlareClient;
+  readonly executor: FlareExecutor;
+  readonly wallet: AgentWallet;
+  readonly policyEngine: PolicyEngine;
+  readonly store: Store;
+  readonly audit: AuditLog;
+  readonly tools: ToolRegistry;
+  readonly workflows: WorkflowEngine;
+  readonly x402: X402Client;
+  readonly smartAccounts: SmartAccounts;
+  readonly fassets: FAssets;
+  readonly logger: Logger;
+  readonly clock: Clock;
+
+  /** Present only when ProofRails is enabled. */
+  readonly proofrails: ProofRailsClient | undefined;
+  private readonly evidenceVerifier: EvidenceVerifier | undefined;
+
+  private readonly approvalManager: ApprovalManager;
+  private readonly policy: Policy;
+  private readonly xrplOptions: { network: XrplNetwork; endpoint?: string };
+  private xrplClientInstance: XrplClient | undefined;
+  private readonly fccAdapters = new Map<string, FccAdapter>();
+  /** Threaded into adapters created later, so a test transport covers them too. */
+  private readonly fetchImpl: typeof fetch | undefined;
+
+  constructor(parts: {
+    network: FlareNetworkName;
+    flare: FlareClient;
+    executor: FlareExecutor;
+    wallet: AgentWallet;
+    policyEngine: PolicyEngine;
+    approvalManager: ApprovalManager;
+    policy: Policy;
+    store: Store;
+    audit: AuditLog;
+    tools: ToolRegistry;
+    workflows: WorkflowEngine;
+    x402: X402Client;
+    smartAccounts: SmartAccounts;
+    fassets: FAssets;
+    proofrails: ProofRailsClient | undefined;
+    evidenceVerifier: EvidenceVerifier | undefined;
+    xrplOptions: { network: XrplNetwork; endpoint?: string };
+    logger: Logger;
+    clock: Clock;
+    fetchImpl?: typeof fetch | undefined;
+  }) {
+    this.network = parts.network;
+    this.flare = parts.flare;
+    this.executor = parts.executor;
+    this.wallet = parts.wallet;
+    this.policyEngine = parts.policyEngine;
+    this.approvalManager = parts.approvalManager;
+    this.policy = parts.policy;
+    this.store = parts.store;
+    this.audit = parts.audit;
+    this.tools = parts.tools;
+    this.workflows = parts.workflows;
+    this.x402 = parts.x402;
+    this.smartAccounts = parts.smartAccounts;
+    this.fassets = parts.fassets;
+    this.proofrails = parts.proofrails;
+    this.evidenceVerifier = parts.evidenceVerifier;
+    this.xrplOptions = parts.xrplOptions;
+    this.logger = parts.logger;
+    this.clock = parts.clock;
+    this.fetchImpl = parts.fetchImpl;
+  }
+
+  /** Owner-only surface. Never exposed through the agent MCP server. */
+  get owner(): {
+    approvals: {
+      list: ApprovalManager['list'];
+      get: ApprovalManager['get'];
+      approve: ApprovalManager['approve'];
+      reject: ApprovalManager['reject'];
+    };
+    policy: () => Policy;
+  } {
+    return {
+      approvals: {
+        list: this.approvalManager.list.bind(this.approvalManager),
+        get: this.approvalManager.get.bind(this.approvalManager),
+        approve: this.approvalManager.approve.bind(this.approvalManager),
+        reject: this.approvalManager.reject.bind(this.approvalManager),
+      },
+      policy: () => this.policy,
+    };
+  }
+
+  /** Read-only approval visibility, safe for an agent. */
+  get approvals(): { list: ApprovalManager['list']; get: ApprovalManager['get'] } {
+    return {
+      list: this.approvalManager.list.bind(this.approvalManager),
+      get: this.approvalManager.get.bind(this.approvalManager),
+    };
+  }
+
+  /** Owner-visible limits. Read-only; an agent cannot change these. */
+  effectiveLimits(): Record<string, unknown> {
+    return this.policyEngine.effectiveLimits();
+  }
+
+  async status(): Promise<JsonObject> {
+    const info = await this.flare.networkInfo();
+    const evmAddress = await this.wallet.evmAddress();
+    const xrplAddress = await this.wallet.xrplAddress();
+    return {
+      network: info as unknown as JsonObject,
+      signers: this.wallet.signerInfo() as unknown as JsonObject,
+      evmAddress: evmAddress ?? null,
+      xrplAddress: xrplAddress ?? null,
+      store: this.store.kind,
+      proofrails: this.proofrails ? this.proofrails.baseUrl : null,
+      xrplNetwork: this.xrplOptions.network,
+      tools: this.tools.size,
+      policyAgent: this.policy.agent.name,
+      policyExpiresAt: this.policy.agent.expiresAt ?? null,
+    };
+  }
+
+  /** Normalize input into an action without touching the network. */
+  prepare(input: ActionInput | AgentAction): AgentAction {
+    if ('domain' in input) return input;
+    return normalizeAction(input);
+  }
+
+  /** Normalize, and for EVM actions also report the transaction that would be sent. */
+  async prepareDetailed(input: ActionInput | AgentAction): Promise<PrepareResult> {
+    const action = this.prepare(input);
+    if (!isEvmAction(action)) {
+      return { action, actionHash: actionHash(action) };
+    }
+    const from = await this.requireEvmAddress(action);
+    const prepared = await this.executor.prepare(action, from);
+    return {
+      action,
+      actionHash: actionHash(action),
+      transaction: {
+        to: prepared.to,
+        data: prepared.data,
+        value: prepared.value.toString(),
+        chainId: prepared.chainId,
+        from: prepared.from,
+      },
+    };
+  }
+
+  /** Static-call an EVM action. Never signs. */
+  async simulate(input: ActionInput | AgentAction): Promise<SimulationSummary> {
+    const action = this.prepare(input);
+    if (!isEvmAction(action)) {
+      throw new UnsupportedActionError(
+        `simulate() applies to EVM actions; ${action.type} settles on ${action.domain}`,
+        { actionType: action.type },
+      );
+    }
+    const from = await this.requireEvmAddress(action);
+    return this.executor.simulate(action, from);
+  }
+
+  /** Evaluate policy without reserving, signing or sending. */
+  async evaluate(
+    input: ActionInput | AgentAction,
+    context: EvaluationContext = {},
+  ): Promise<Evaluation> {
+    const action = this.prepare(input);
+    let simulation = context.simulation;
+    if (!simulation && isEvmAction(action) && this.policy.simulation.requireForEvmWrites) {
+      const from = await this.evmAddressOrZero(action);
+      simulation = await this.executor.simulate(action, from);
+    }
+    return this.wallet.evaluate(action, {
+      ...context,
+      ...(simulation ? { simulation } : {}),
+      ...(await this.smartAccountContext(action)),
+    });
+  }
+
+  /**
+   * The full path: prepare -> simulate -> policy -> approval -> reserve -> sign
+   * -> broadcast -> wait -> settle -> audit.
+   */
+  async execute(
+    input: ActionInput | AgentAction,
+    options: ExecuteOptions = {},
+  ): Promise<ExecuteResult> {
+    const action = this.prepare(input);
+
+    if (action.domain === 'xrpl') {
+      return this.executeXrpl(action, options);
+    }
+    if (!isEvmAction(action)) {
+      throw new UnsupportedActionError(
+        `execute() handles EVM and XRPL actions. Use runtime.x402.fetch() for x402 payments and the FCC tools for confidential compute.`,
+        { actionType: action.type },
+      );
+    }
+
+    const from = await this.requireEvmAddress(action);
+
+    let simulation: SimulationSummary | undefined = options.simulation;
+    if (!simulation && !options.skipSimulation) {
+      simulation = await this.executor.simulate(action, from);
+    }
+
+    const grant = await this.wallet.authorize(action, {
+      ...options,
+      ...(simulation ? { simulation } : {}),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+      ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+    });
+
+    try {
+      const result: EvmExecutionResult = await this.executor.execute(
+        grant,
+        action,
+        from,
+        simulation ?? { ok: true },
+        {
+          ...(options.waitForReceipt !== undefined
+            ? { waitForReceipt: options.waitForReceipt }
+            : {}),
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        },
+      );
+
+      await this.wallet.settle(grant, {
+        status:
+          result.status === 'confirmed'
+            ? 'confirmed'
+            : result.status === 'failed'
+              ? 'failed'
+              : 'submitted',
+        transactionHash: result.transactionHash,
+        receipt: result.receipt,
+      });
+
+      return {
+        actionId: grant.actionId,
+        actionHash: grant.actionHash,
+        decision: grant.evaluation.decision,
+        transactionHash: result.transactionHash,
+        status: result.status,
+        explorerUrl: result.explorerUrl,
+        simulation: result.simulation,
+        ...(result.receipt ? { receipt: result.receipt } : {}),
+        usdValue: grant.evaluation.usdAmount,
+      };
+    } catch (error) {
+      // The transaction was signed, so its fate is unknown. Keep the spend
+      // recorded and flag it rather than releasing the hold.
+      await this.wallet
+        .settle(grant, {
+          status: 'needs_reconciliation',
+          error: { message: error instanceof Error ? error.message : String(error) },
+        })
+        .catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Sign and submit an XRPL payment that has passed policy. */
+  private async executeXrpl(
+    action: Extract<AgentAction, { domain: 'xrpl' }>,
+    options: ExecuteOptions,
+  ): Promise<ExecuteResult> {
+    if (!this.wallet.hasXrplSigner()) {
+      throw new SignerUnavailableError(
+        'No XRPL signer is configured. Use runtime.xrpl.preparePayment() for prepare-only mode.',
+      );
+    }
+    const client = this.xrplClient();
+    const prepared = await client.preparePayment(action);
+
+    const grant = await this.wallet.authorize(action, {
+      ...options,
+      ...(await this.smartAccountContext(action)),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+      ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+    });
+
+    try {
+      const submitted = await client.signAndSubmit(this.wallet, grant, prepared);
+      await this.wallet.settle(grant, {
+        status: submitted.accepted && submitted.validated ? 'confirmed' : 'submitted',
+        transactionHash: submitted.hash,
+        receipt: submitted.raw,
+      });
+      return {
+        actionId: grant.actionId,
+        actionHash: grant.actionHash,
+        decision: grant.evaluation.decision,
+        transactionHash: submitted.hash,
+        status: submitted.accepted ? 'confirmed' : 'submitted',
+        receipt: submitted.raw,
+        usdValue: grant.evaluation.usdAmount,
+      };
+    } catch (error) {
+      await this.wallet
+        .settle(grant, {
+          status: 'needs_reconciliation',
+          error: { message: error instanceof Error ? error.message : String(error) },
+        })
+        .catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Wait for an EVM transaction receipt. */
+  async waitForReceipt(hash: Hex, options: { timeoutMs?: number } = {}): Promise<JsonObject> {
+    const receipt = await this.flare.waitForReceipt(hash, options);
+    return {
+      transactionHash: receipt.transactionHash,
+      status: receipt.status,
+      blockNumber: receipt.blockNumber.toString(),
+      gasUsed: receipt.gasUsed.toString(),
+      explorerUrl: this.flare.explorerTxUrl(hash),
+    };
+  }
+
+  /** XRPL client for the configured network. Lazily connected. */
+  xrplClient(): XrplClient {
+    this.xrplClientInstance ??= new XrplClient({
+      network: this.xrplOptions.network,
+      ...(this.xrplOptions.endpoint ? { endpoint: this.xrplOptions.endpoint } : {}),
+      logger: this.logger,
+    });
+    return this.xrplClientInstance;
+  }
+
+  /**
+   * Prepare-only XRPL flow.
+   *
+   * Evaluates the payment against policy and returns the unsigned transaction.
+   * Works with no XRPL signer at all, which is the path for "agent prepares,
+   * human signs".
+   */
+  async prepareXrplPayment(action: Extract<AgentAction, { domain: 'xrpl' }>): Promise<{
+    evaluation: Evaluation;
+    transaction: Record<string, unknown>;
+    fee: string;
+    actionHash: Hex;
+    /** False when the sending account could not be autofilled, e.g. unfunded. */
+    autofilled: boolean;
+    autofillError?: string | undefined;
+  }> {
+    const client = this.xrplClient();
+    const prepared = await client.preparePayment(action);
+    const evaluation = await this.wallet.evaluate(action, await this.smartAccountContext(action));
+    return {
+      evaluation,
+      transaction: prepared.transaction as unknown as Record<string, unknown>,
+      fee: prepared.fee,
+      actionHash: actionHash(action),
+      autofilled: prepared.autofilled,
+      autofillError: prepared.autofillError,
+    };
+  }
+
+  /** Register an FCC extension and expose it as a tool. */
+  registerFccExtension(
+    options: Omit<FccAdapterOptions, 'clock' | 'logger' | 'x402'> & {
+      toolName: string;
+      description: string;
+      inputSchema: JsonObject;
+      method?: string;
+    },
+  ): FccAdapter {
+    const adapter = new FccAdapter({
+      ...options,
+      clock: this.clock,
+      logger: this.logger,
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      ...(options.paid ? { x402: this.x402 } : {}),
+    });
+    this.fccAdapters.set(options.extension, adapter);
+    this.tools.register(
+      createFccTool({
+        name: options.toolName,
+        description: options.description,
+        adapter,
+        inputSchema: options.inputSchema,
+        ...(options.method ? { method: options.method } : {}),
+      }),
+    );
+    return adapter;
+  }
+
+  fcc(extension: string): FccAdapter | undefined {
+    return this.fccAdapters.get(extension);
+  }
+
+  /** Register any tool. */
+  registerTool<TInput, TOutput>(tool: RegisteredTool<TInput, TOutput>): void {
+    this.tools.register(tool);
+  }
+
+  /**
+   * Invoke a registered tool.
+   *
+   * A tool classified as value-moving must produce a normalized action, and that
+   * action is authorised before the tool body runs. A tool cannot opt out.
+   */
+  async callTool(name: string, input: JsonObject, context: ToolContext = {}): Promise<unknown> {
+    const tool = this.tools.get(name);
+
+    if (!movesValueByRisk(tool.risk)) {
+      return tool.execute(input as never, context);
+    }
+
+    const toAction = tool.toAction;
+    if (!toAction) {
+      throw new ConfigurationError(
+        `Tool ${name} is classified as ${tool.risk} but produced no action to evaluate`,
+        { name },
+      );
+    }
+
+    const action = await toAction(input as never, context);
+    if (!movesValue(action)) {
+      // The tool declared value movement but produced a free action. Evaluate
+      // anyway so the declaration is not simply trusted.
+      await this.wallet.evaluate(action);
+      return tool.execute(input as never, context);
+    }
+
+    const grant = await this.wallet.authorize(action, {
+      requireSigner: false,
+      ...(context.idempotencyKey ? { idempotencyKey: context.idempotencyKey } : {}),
+    });
+    try {
+      const result = await tool.execute(input as never, context);
+      await this.wallet.settle(grant, { status: 'confirmed' });
+      return result;
+    } catch (error) {
+      await this.wallet
+        .settle(grant, {
+          status: 'failed',
+          error: { message: error instanceof Error ? error.message : String(error) },
+        })
+        .catch(() => {});
+      throw error;
+    }
+  }
+
+  /** Verify a ProofRails receipt and report every check performed. */
+  async verifyEvidence(receiptId: string): Promise<EvidenceVerification> {
+    if (!this.evidenceVerifier) {
+      throw new ConfigurationError(
+        'ProofRails is not enabled on this runtime. Pass `proofrails: { enabled: true }` to createFlareAgentRuntime.',
+      );
+    }
+    return this.evidenceVerifier.verifyReceipt(receiptId);
+  }
+
+  async close(): Promise<void> {
+    await this.xrplClientInstance?.disconnect().catch(() => {});
+    await this.store.close();
+  }
+
+  private async requireEvmAddress(action: EvmAction): Promise<Address> {
+    if (action.from) return action.from;
+    const address = (await this.wallet.evmAddress()) as Address | undefined;
+    if (!address) {
+      throw new SignerUnavailableError(
+        'No EVM signer is configured, so there is no address to act from. Pass `from` explicitly for read-only preparation.',
+      );
+    }
+    return address;
+  }
+
+  private async evmAddressOrZero(action: EvmAction): Promise<Address> {
+    if (action.from) return action.from;
+    const address = (await this.wallet.evmAddress()) as Address | undefined;
+    return address ?? ('0x0000000000000000000000000000000000000000' as Address);
+  }
+
+  /** Supply the registered provider wallet list when an XRPL rule needs it. */
+  private async smartAccountContext(action: AgentAction): Promise<EvaluationContext> {
+    if (action.domain !== 'xrpl') return {};
+    if (!this.policy.xrpl.requireSmartAccountDestination) return {};
+    try {
+      const wallets = await this.smartAccounts.getProviderWallets();
+      return { smartAccountProviderWallets: wallets };
+    } catch (error) {
+      this.logger.warn('could not read Smart Account provider wallets; policy will fail closed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {};
+    }
+  }
+}
+
+/** Build a runtime. */
+export async function createFlareAgentRuntime(
+  options: CreateRuntimeOptions,
+): Promise<FlareAgentRuntime> {
+  const network = options.network ?? 'coston2';
+  if (!isFlareNetworkName(network)) {
+    throw new ConfigurationError(`Unknown network ${network}`);
+  }
+
+  const logger =
+    options.logger ??
+    (options.logLevel === 'silent'
+      ? silentLogger
+      : createLogger({ level: options.logLevel ?? 'info' }));
+  const clock = options.clock ?? systemClock;
+
+  const policy = loadPolicy(options.policy);
+  if (!policy.networks.includes(network)) {
+    throw new ConfigurationError(
+      `Runtime network ${network} is not in the policy's allowed networks (${policy.networks.join(', ')})`,
+      { network },
+    );
+  }
+
+  const store = await openStore(
+    options.store ?? { kind: 'sqlite', path: '.flare-agent/runtime.db' },
+    { clock, logger },
+  );
+
+  const flare = new FlareClient(network, options.rpcUrl ? { rpcUrl: options.rpcUrl } : {});
+
+  const priceResolver =
+    options.priceResolver ??
+    new ChainedPriceResolver([
+      new StaticPriceResolver({
+        // Stablecoins are pinned by contract address so a USD limit does not
+        // depend on an oracle to price a dollar — and so a counterparty cannot
+        // price its own token by naming it. Volatile assets go through FTSO.
+        // Add the tokens your policy allows via `staticPrices`.
+        ...DEFAULT_STABLECOIN_PRICES,
+        ...(options.staticPrices ?? {}),
+      }),
+      new FtsoPriceResolver({
+        feeds: DEFAULT_FTSO_FEEDS,
+        readFeed: async (feedName) => {
+          const feed = await flare.ftso.getFeed(feedName);
+          return { value: feed.value, decimals: feed.decimals, timestamp: feed.timestamp };
+        },
+        now: () => clock.nowSeconds(),
+        logger,
+      }),
+      new NullPriceResolver(),
+    ]);
+
+  const engine = new PolicyEngine(policy, priceResolver, clock);
+  const audit = new AuditLog(store, clock, logger);
+  const approvalManager = new ApprovalManager(store, clock, policy.approval.expiryMinutes);
+
+  const evmSigner = options.evmSigner ?? DevEvmSigner.fromEnv();
+  const xrplSigner = options.xrplSigner ?? DevXrplSigner.fromEnv();
+
+  if (evmSigner?.developmentOnly && !networkConfig(network).isTestnet) {
+    logger.warn(
+      'A development signer is configured against a non-testnet network. It will refuse to sign unless FLARE_AGENT_ALLOW_MAINNET=true.',
+      { network, signer: evmSigner.kind },
+    );
+  }
+
+  const wallet = new AgentWallet({
+    engine,
+    approvals: approvalManager,
+    store,
+    audit,
+    clock,
+    logger,
+    ...(evmSigner ? { evmSigner } : {}),
+    ...(xrplSigner ? { xrplSigner } : {}),
+  });
+
+  const executor = new FlareExecutor(flare, wallet, logger);
+
+  const x402 = new X402Client({
+    wallet,
+    store,
+    clock,
+    logger,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    readTokenBalance: async (chainId, token, owner) => {
+      if (chainId !== flare.chainId) return undefined;
+      const balance = await flare.getTokenBalance(token, owner);
+      return { raw: balance.raw, decimals: balance.decimals, symbol: balance.symbol };
+    },
+  });
+
+  const proofrailsEnabled =
+    options.proofrails?.enabled ??
+    Boolean(options.proofrails?.apiKey ?? process.env['PROOFRAILS_API_KEY']);
+
+  const proofrails = proofrailsEnabled
+    ? new ProofRailsClient({
+        clock,
+        logger,
+        store,
+        ...(options.proofrails?.baseUrl ? { baseUrl: options.proofrails.baseUrl } : {}),
+        ...((options.proofrails?.apiKey ?? process.env['PROOFRAILS_API_KEY'])
+          ? { apiKey: options.proofrails?.apiKey ?? process.env['PROOFRAILS_API_KEY'] }
+          : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      })
+    : undefined;
+
+  const evidenceVerifier = proofrails
+    ? new EvidenceVerifier(proofrails, {
+        logger,
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      })
+    : undefined;
+
+  const runtime = new FlareAgentRuntime({
+    network,
+    flare,
+    executor,
+    wallet,
+    policyEngine: engine,
+    approvalManager,
+    policy,
+    store,
+    audit,
+    tools: new ToolRegistry(),
+    workflows: new WorkflowEngine(store, clock, logger),
+    x402,
+    smartAccounts: new SmartAccounts(flare.publicClient, flare.registry),
+    fassets: new FAssets(flare.publicClient, flare.registry, network),
+    proofrails,
+    evidenceVerifier,
+    xrplOptions: {
+      network: options.xrpl?.network ?? (networkConfig(network).isTestnet ? 'testnet' : 'mainnet'),
+      ...(options.xrpl?.endpoint ? { endpoint: options.xrpl.endpoint } : {}),
+    },
+    logger,
+    clock,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+  });
+
+  logger.info('flare-agent-runtime ready', {
+    network,
+    store: store.kind,
+    proofrails: Boolean(proofrails),
+    evmSigner: evmSigner?.kind ?? null,
+    xrplSigner: xrplSigner?.kind ?? null,
+  });
+
+  return runtime;
+}
+
+export type { AuthorizationGrant };

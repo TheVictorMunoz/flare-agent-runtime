@@ -1,0 +1,263 @@
+# What must be reviewed before trusting this with funds
+
+This runtime has **not been audited or independently reviewed**. It was written in
+a single development pass by one author. Every security property in
+`docs/security.md` and `docs/threat-model.md` is that author's assessment of their
+own design, and the tests that back those properties were written by the same
+person who wrote the code they test.
+
+That is the weakest form of security evidence there is. This document exists so
+nobody has to guess how much of it has actually been checked.
+
+## Do not use this with real funds yet
+
+Concretely: do not point it at Flare mainnet, do not give it a signer holding
+value, and do not enable the hosted ProofRails x402 path, until at minimum the
+items marked **Blocking** below have been closed.
+
+Coston2 and XRPL testnet use is fine. That is what it was built and exercised for.
+
+---
+
+## Blocking — must be closed before any mainnet use
+
+### B1. x402 double-payment guarantee — CLOSED on Flare mainnet
+
+**Closed 2026-08-10.** `tests/live/x402-mainnet.test.ts` runs the full paid flow
+against the hosted ProofRails endpoint on Flare mainnet with real USD₮0:
+
+- the 402 challenge is inspected and matched against the documented tuple, with
+  the payer's balance confirming that inspection moved nothing;
+- one payment settles, and the settlement transaction is decoded to confirm
+  exactly one `Transfer` from the payer for exactly 1000 base units;
+- a duplicate request under the same idempotency key raises
+  `X402ReconciliationRequiredError`, and **the payer's balance is unchanged** —
+  the runtime did not pay twice;
+- the recorded payment ends as a single `settled` row.
+
+```bash
+LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live
+```
+
+Two defects were found by this run that no mock could have caught. Both are
+recorded in `docs/proofrails.md`:
+
+1. **The runtime's payload was rejected by the real facilitator.** The x402 v2
+   reference shape sends a packed 65-byte `signature`; the ProofRails facilitator
+   reverted with `ECRecover: invalid signature 'v' value` until `v`, `r` and `s`
+   were also included inside the authorization object. The signature itself was
+   provably correct — the computed EIP-712 domain separator matches the on-chain
+   USDT0 `DOMAIN_SEPARATOR`, and the signature recovers to the payer.
+2. **The deployed endpoint returns no `receiptId`.** See I4 below.
+
+**Still open:** the induced-failure cases. A connection dropped mid-settlement, a
+genuine 409 `nonce_already_used` from the server, and a 5xx during settlement are
+still only covered by mocks. Reproducing them requires cooperation from the
+service or a fault-injecting proxy.
+
+### B2. EVM broadcast — CLOSED on Coston2, open on mainnet
+
+**Closed for testnet as of 2026-08-10.** `tests/live/evm-execute.test.ts` runs the
+full path against Coston2 and verifies every result by reading the chain:
+
+- native transfer signed, broadcast, confirmed, recipient balance checked;
+- `WNat.deposit()` executed, wrapped balance checked;
+- ERC-20 `transfer` executed, recipient token balance checked;
+- an over-limit transfer denied before the signer;
+- a non-allowlisted selector denied on an allowlisted contract;
+- a reverting call blocked by simulation;
+- an idempotency-key replay refused;
+- REQUIRE_APPROVAL raised, a tampered action rejected against the granted
+  approval, then the exact action executed and confirmed on chain.
+
+```bash
+LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live
+```
+
+**Still open:** no transaction has been broadcast on Flare *mainnet*, and no
+broadcast has been deliberately interrupted between signing and inclusion, so the
+`needs_reconciliation` path for EVM remains untested against reality.
+
+### B3. The signer boundary needs an adversarial review — STILL OPEN
+
+The central claim is that there is no route from caller to signer that bypasses
+`AgentWallet.authorize`.
+
+**One bypass in this class has already been found and fixed** — by the author,
+while writing the adversarial brief for someone else. That is not reassuring; it
+is the opposite. It means the surface had a hole that a year of the author
+staring at it had not surfaced, and it was found only when the question changed
+from "is this right?" to "how do I break it?".
+
+**The bypass:** `assertGrant` verified that a grant was live but never that the
+*request* being signed matched the action the grant authorised. A grant obtained
+for a 1-wei transfer to an allowed recipient could be passed to
+`signEvmTransaction` with an arbitrary `to`, `value`, `data` and `chainId`.
+Policy evaluated action A; the signer produced a signature over transaction B. In
+effect every grant was a bearer token for one signature over anything.
+
+**The fix:** all three signing methods now re-derive the expected request from
+`grant.action` and refuse a mismatch — EVM against `encodeEvmAction`, typed data
+against the x402 payment's token, recipient, amount and chain, XRPL against the
+payment's account, destination and amount. Regression tests are in
+`tests/attack/grant-scope.test.ts`.
+
+Notably, three pre-existing tests broke when the check landed, because they had
+been passing deliberately mismatched requests and only succeeded because nothing
+checked. The tests were asserting the bypass, not the property.
+
+**Still needed:** an independent reviewer working through
+`docs/b3-adversarial-review-prompt.md`. The relevant question is no longer
+whether the design is sound in principle but what *else* is in the same class.
+The finding above suggests the answer is not obviously "nothing".
+
+### B4. Concurrency has only been tested in one process
+
+The SQLite `BEGIN IMMEDIATE` reservation is designed for cross-process safety and
+tested only within a single process.
+
+**Needed:** multiple concurrent processes against one database file, verifying
+that limits hold and that `busy_timeout` behaves under contention. A failure here
+means cumulative limits are not real in any multi-worker deployment.
+
+### B5. Policy schema fuzzing
+
+`policySchema` is the boundary between an owner's intent and what is enforced. A
+policy that parses but means something other than intended is a silent authority
+escalation.
+
+**Needed:** property-based testing that a parsed policy never permits an action a
+reasonable reading of the file would forbid, plus review of every `.default()` in
+`src/policy/schema.ts` for whether the default is the safe direction.
+
+---
+
+## Important — should be closed before a public release is promoted
+
+### I1. The `0xFE` memo preimage is an inference
+
+`keccak256` over the ABI-encoded `PackedUserOperation`, derived from the
+documented phrase "carry `keccak256(PackedUserOperation)` in the memo". It has
+never been accepted by a live executor. If it is wrong, Smart Account instructions
+built by this runtime will be ignored or misdispatched.
+
+**Needed:** confirmation against a live executor, or from the contract authors.
+Isolated in `src/smart-accounts/index.ts`.
+
+### I2. FXRP minting has never completed
+
+Collateral reservation is prepared and policy-evaluated against live Coston2
+state. Nothing beyond that has run. The workflow crash-safety tests use synthetic
+steps, not real cross-chain timing.
+
+### I3. No real TEE proxy has been contacted
+
+The FCC adapter is tested against an in-process fake. Route shapes are generalised
+from one reference implementation and may not match other extensions.
+
+### I4. ProofRails evidence verification — partially advanced, still open
+
+Progress on 2026-08-10. A project was registered via SIWE, an API key obtained,
+and the real x402 mainnet settlement
+(`0x802c267bfb9e8c84c7e63b45c094b616ea0ab84d019e19a9003cd7748009cb1c`) was
+recorded through `POST /v1/iso/record-tip`, producing receipt
+`07519658-ed03-42c5-872e-d143b05c2dc9`.
+
+**One real bug was found and fixed by doing this.** The deployed API returns
+`bundle_url` and `xml_url` as **paths relative to the service root**
+(`/files/<id>/evidence.zip`), while the documentation shows them absolute. The
+verifier passed the value straight to `fetch`, which throws on a relative path —
+so evidence verification would have failed against every real receipt. Fixed by
+`resolveArtifactUrl` in `src/proofrails/verify.ts`, covered by three tests.
+
+**Still open, and now blocked service-side.** The receipt stayed `pending` for
+over 20 minutes with `bundle_hash: null`, `flare_txid: null` and an empty
+`/v1/anchors/{rid}`. `/v1/iso/events/{rid}` times out after 20 seconds. No
+evidence bundle has been produced, so the verifier still has never opened a real
+one, and the `manifest_inventory` and `manifest_signature` checks remain tested
+only against synthetic ZIPs.
+
+Worth noting the runtime behaved correctly throughout: bounded exponential
+backoff, and the timeout surfaced as `ProofRailsTimeoutError` with
+`recommendedNextAction: 'wait'` and an explicit "must never trigger another
+payment". That is the designed behaviour, demonstrated against a real stalled
+receipt rather than a mock.
+
+**Needed:** the receipt to reach `anchored`. Either the platform worker processes
+it, or the project is in tenant mode and must submit the anchor itself and call
+`POST /v1/iso/confirm-anchor`. Which of those applies is not visible from the
+public API. Re-run verification once the receipt anchors; nothing in the client
+needs to change.
+
+### I5. The OpenAPI spec was unreachable during the build
+
+`app.proofrails.com/openapi.json` returned HTTP 502. Routes come from the prose
+documentation. ProofRails' own agent guidance says to fetch the OpenAPI and
+require the operation to exist before relying on it — this runtime does not
+currently do that check at startup.
+
+### I6. Turnkey has never authenticated
+
+The adapter targets the current SDK mechanism but has never held a session. Only
+its failure modes are tested.
+
+### I7. Redaction is a denylist
+
+`redact()` matches known secret shapes and key names. Denylists miss things. It is
+defence in depth behind "signers never return key material", and should not be
+relied on alone.
+
+---
+
+## Worth doing
+
+- **W1.** No CI until this build; "tests pass" meant "on the author's machine".
+- **W2.** No dependency vulnerability scanning or SBOM.
+- **W3.** No fuzzing of the x402 challenge parser, which parses hostile input.
+- **W4.** No test asserts that MCP tool output is free of secrets; redaction is
+  tested at the function level only.
+- **W5.** The audit log is append-only by convention, not by construction. Anything
+  with database write access can rewrite history.
+- **W6.** Coston2 addresses in the example policies will go stale. They are
+  documented with the date they were verified.
+- **W7.** No multi-agent story. One policy and one store per runtime instance.
+
+---
+
+## What has actually been verified live
+
+For balance, this is genuinely exercised against real infrastructure, dated
+2026-08-10:
+
+| Verified | How |
+|---|---|
+| Contract registry resolution | `getAllContracts()` on Flare and Coston2 |
+| FTSOv2 feed reads | `FLR/USD`, `XRP/USD`, `USDT/USD`, fresh timestamps |
+| FAssets settings and agents | `lotSize`, `fAsset`, `collateralReservationFee`, agent list on Coston2 |
+| Smart Account reads | `getPersonalAccount`, `getBalances`, `getNonce`, `getExecutor`, `getXrplProviderWallets` |
+| Verified facet ABIs | Read from the deployed diamonds, not from documentation |
+| **XRPL signed execution** | **Real 2 XRP payment on testnet, `tesSUCCESS`, validated, memo intact on ledger** |
+| **XRPL policy enforcement** | Over-limit and wrong-destination denied before the signer; cumulative limit bound; idempotency replay refused |
+| **EVM signed execution** | **Real Coston2 native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed and balance-checked on chain** |
+| **EVM policy enforcement** | Over-limit denied; non-allowlisted selector denied; reverting call blocked by simulation; idempotency replay refused |
+| **EVM approval binding** | REQUIRE_APPROVAL raised, tampered action rejected, exact action executed on chain, approval consumed |
+| **x402 on Flare mainnet** | **Real USD₮0 payment settled through the ProofRails facilitator; challenge validated before signing** |
+| **x402 never pays twice** | **Duplicate request refused with the payer's on-chain balance unchanged** |
+| Approval round trip | Propose, approve via CLI, redeem, tamper rejected, replay rejected, against the durable store |
+| MCP server | 34 tools over stdio, live FTSO read, no forbidden tools exposed |
+
+All three value-moving paths — XRPL, EVM and x402 — have now been demonstrated
+end to end with externally observable results. The evidence layer has not: no
+ProofRails receipt has been polled to `anchored` and no real evidence bundle has
+been verified, because the deployed endpoint did not return a receipt reference.
+
+---
+
+## How to help
+
+The most valuable contribution is **B3**: try to reach a signer without going
+through `authorize()`, or make it sign something `authorize()` did not approve.
+One bypass of exactly that kind was already found and fixed. Assume there are
+more.
+
+`docs/b3-adversarial-review-prompt.md` is a self-contained brief for that work.

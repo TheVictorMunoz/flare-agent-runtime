@@ -1,0 +1,108 @@
+# Flare Agent Runtime — owner policy.
+#
+# This file is the authority grant. The runtime loads it once and never lets an
+# agent change it: there is no MCP tool that writes policy, and the agent-facing
+# surface can only read the effective limits.
+#
+# Everything here is enforced outside the LLM. A model that says "pay it" or
+# "raise my limit" changes nothing.
+#
+# Defaults in this file are deliberately conservative and point at Coston2.
+
+agent:
+  name: claude
+  # After this instant every write is denied. Keep grants short.
+  expiresAt: "2026-12-31T23:59:59Z"
+  description: Example grant for local development on Coston2.
+
+networks:
+  - coston2
+
+assets:
+  # Absent `allowed` means no restriction by asset. Listing it is stricter.
+  allowed:
+    - C2FLR
+    - coston2:native
+  blocked: []
+
+spending:
+  # USD limits need a resolvable price. If a price cannot be resolved the
+  # runtime fails closed rather than guessing.
+  perTransactionUsd: "1"
+  dailyUsd: "10"
+  totalUsd: "50"
+  # Deterministic unit limits need no oracle at all. Use these when you want the
+  # limit to hold even if FTSO is unavailable.
+  #
+  # Keep them in the same range as the USD limits above, or the tighter one
+  # silently dominates and the looser one becomes dead config. C2FLR trades
+  # around $0.006, so $1 is roughly 166 C2FLR; 200 leaves the USD cap as the
+  # binding limit under normal conditions and the unit cap as the backstop for
+  # when no price can be resolved.
+  perAsset:
+    coston2:native:
+      perTransactionUnits: "200000000000000000000"  # 200 C2FLR
+      dailyUnits: "2000000000000000000000"          # 2000 C2FLR
+
+recipients:
+  default: allow
+  allow: []
+  block: []
+
+contracts:
+  # `deny` means only the contract+method pairs listed below are callable.
+  default: deny
+  allow: []
+  block: []
+  # Calldata the runtime cannot decode is rejected unless this is true.
+  allowUndecodable: false
+
+rateLimits:
+  - windowMinutes: 60
+    maxActions: 20
+
+gas:
+  maxGasLimit: "2000000"
+
+x402:
+  enabled: true
+  maxPaymentUsd: "0.25"
+  allowedDomains:
+    - app.proofrails.com
+  allowedRecipients: []
+  allowedFacilitators: []
+  allowedTokens: []
+  allowedNetworks: []
+  requireFacilitator: false
+  maxValiditySeconds: 3600
+  dailyUsd: "2"
+
+xrpl:
+  enabled: true
+  maxAmountXrp: "100"
+  dailyAmountXrp: "250"
+  allowedDestinations: []
+  blockedDestinations: []
+  # Restrict XRP payments to XRPL addresses registered with
+  # MasterAccountController. Fails closed if the list cannot be read.
+  requireSmartAccountDestination: false
+  allowedNetworks:
+    - testnet
+
+fcc:
+  enabled: true
+  allowedExtensions: []
+  allowedDomains: []
+
+approval:
+  # Anything above this needs an explicit owner decision through the CLI.
+  requiredAboveUsd: "0.50"
+  requiredAboveUnits: {}
+  requireForActionTypes: []
+  expiryMinutes: 30
+  requireWhenUnpriced: false
+
+simulation:
+  requireForEvmWrites: true
+  # An override for a failing simulation is itself policy-controlled.
+  allowFailureOverride: false
