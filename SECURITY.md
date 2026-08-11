@@ -1,34 +1,44 @@
 # Security policy
 
-## This software has not been audited
+## Audit status
 
-`flare-agent-runtime` is an unaudited prototype. It was written in a single
-development pass and has had no independent security review.
+**This software has not been audited by a third-party security firm.**
 
-It is a wallet-policy layer. Its entire purpose is to stand between an AI agent
-and a signer, which means a defect in it is a defect in something load-bearing.
-Please treat it accordingly.
+It has been through **two rounds of independent adversarial review**, in which a
+reviewer was asked to break the signer boundary rather than to confirm it. Nine
+defects were found across those rounds and all nine are fixed, each with a
+regression test in `tests/attack/`. Findings and remediation are recorded in
+`docs/b3-findings.md`.
 
-**Do not use it with real funds** until the blocking items in
-`docs/pre-trust-review.md` have been closed. Coston2 and XRPL testnet use is what
-it has been built and exercised for.
+That is meaningful assurance and it is not an audit. Adversarial review finds
+what a reviewer thought to try; an audit is a systematic examination by a firm
+that carries professional responsibility for the result. This is a wallet-policy
+layer — it stands between an AI agent and a signer — so the difference is worth
+stating plainly rather than blurring.
+
+Use on Coston2 and XRPL testnet is well covered. Before putting material value
+behind it on mainnet, read `docs/pre-trust-review.md`, which lists exactly what
+has and has not been verified.
 
 ## What has and has not been verified
 
 `docs/pre-trust-review.md` is the authoritative list. In short:
 
-- **Verified live:** contract registry resolution, FTSO reads, FAssets and Smart
-  Account state reads, and a complete signed XRPL testnet payment under policy
-  control with an on-ledger result.
-- **Tested against self-authored mocks only:** the x402 payment flow, including
-  the double-payment guarantee, and ProofRails receipt handling and evidence
-  verification.
-- **Never executed:** any EVM broadcast, any real x402 payment, any real
-  ProofRails receipt, any FXRP mint, any contact with a real TEE proxy or Turnkey
-  organisation.
+- **Verified live:** contract registry resolution and FTSO reads; signed EVM
+  execution on Coston2 (native transfer, `WNat.deposit()`, ERC-20 transfer), each
+  confirmed by reading the chain; a signed XRPL testnet payment confirmed on
+  ledger; and one real USD₮0 x402 payment on Flare mainnet, with a duplicate
+  request refused and the payer balance unchanged.
+- **Tested against self-authored mocks only:** the x402 induced-failure paths — a
+  connection dropped mid-settlement, a server-issued 409, a 5xx during settlement.
+- **Never executed:** an FXRP mint end to end, contact with a real TEE proxy, a
+  Turnkey session, and ProofRails evidence verification against a genuine bundle
+  (the deployed endpoint returned no receipt reference; see `docs/proofrails.md`).
 
-The security documentation uses "designed to prevent" rather than "prevented"
-throughout, deliberately. Nothing on those pages is a proven property.
+`docs/threat-model.md` uses "designed to prevent" rather than "prevented"
+throughout, with a per-threat evidence level of Live, Test or Design. That
+wording is deliberate: it lets you see which claims rest on a chain read, which
+on a test, and which only on an argument about the code.
 
 ## Reporting a vulnerability
 

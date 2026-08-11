@@ -1,27 +1,35 @@
 # Flare Agent Runtime
 
-> [!WARNING]
-> **Unaudited prototype. Do not use with real funds.**
->
-> This is a v0.1 research build written in a single development pass, with no
-> independent security review. It is a wallet-policy layer — the thing standing
-> between an agent and a signer — so a defect in it is load-bearing.
->
-> Execution is verified end to end: real signed transactions on Coston2 and XRPL
-> testnet, and a real USD₮0 payment on Flare mainnet, each confirmed by reading
-> the chain. What is **not** verified is the evidence layer, the induced-failure
-> paths, and — most importantly — anything reviewed by someone other than the
-> author.
->
-> Read [`docs/pre-trust-review.md`](docs/pre-trust-review.md) before trusting it
-> with anything. Coston2 and XRPL testnet are what it has been exercised for.
-
 Give an AI agent a wallet, give it a policy, register its tools, and let it
 operate — across Flare, XRP, paid internet services and confidential compute.
 
-The policy is enforced by deterministic code outside the model. The design goal is
-that **the LLM is never the security boundary** — see
-[Security model](#security-model) for how far that has actually been verified.
+The policy is enforced by deterministic code outside the model. **The LLM is not
+the security boundary**: signers live behind a wallet gate that requires an
+authorization grant the wallet minted itself, after policy evaluation, approval
+and an atomic spend reservation. There is no supported route to a signer that
+skips it.
+
+## Status
+
+**v0.1 — verified on both testnets and on Flare mainnet. Not third-party audited.**
+
+| | |
+|---|---|
+| Automated tests | **207** unit and integration, plus **44** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI |
+| Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
+| XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
+| Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
+| Adversarial review | **Two independent rounds**, nine signer-boundary defects found and fixed, each with a regression test in [`tests/attack/`](tests/attack/) |
+
+**What "not audited" means here, precisely.** No third-party security firm has
+reviewed this. Two rounds of independent adversarial review were commissioned and
+every finding was fixed, but that is not the same thing as an audit, and for a
+component that stands between an agent and a signer the distinction matters.
+[`docs/pre-trust-review.md`](docs/pre-trust-review.md) lists exactly what has and
+has not been verified, so you can make your own call rather than take mine.
+
+Testnet use is well covered. Before putting material value behind it on mainnet,
+read that document.
 
 ```
 Claude / Codex / Cursor / other agents
