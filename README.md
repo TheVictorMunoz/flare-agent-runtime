@@ -15,7 +15,7 @@ skips it.
 
 | | |
 |---|---|
-| Automated tests | **374** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
+| Automated tests | **417** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
 | Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
