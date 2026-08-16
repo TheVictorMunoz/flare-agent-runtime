@@ -885,11 +885,17 @@ export class AgentWallet {
     // delivery, which changes what the authorized payment means. No Payment
     // flag is authorised by an action today, so the only accepted values are
     // absent and zero.
-    const flags = tx['Flags'];
-    if (flags !== undefined && Number(flags) !== 0) {
-      problems.push(
-        `Flags ${String(flags)} is not authorised; no payment flag is covered by a grant`,
-      );
+    // Parsed the same strict way as Fee rather than with `Number()`. `Number([])`
+    // and `Number(['0'])` are both 0, so an empty array in this field read as
+    // "no flags set" and signed. Found by attacking this check rather than by
+    // restating it; see tests/attack/fix-bypass.test.ts.
+    if (tx['Flags'] !== undefined) {
+      const flags = integerOf('Flags');
+      if (flags !== undefined && flags !== 0n) {
+        problems.push(
+          `Flags ${String(tx['Flags'])} is not authorised; no payment flag is covered by a grant`,
+        );
+      }
     }
 
     // An empty `SigningPubKey` is how xrpl.js marks a multisign payload; a

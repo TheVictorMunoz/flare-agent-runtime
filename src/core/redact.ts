@@ -100,6 +100,22 @@ function redactUrl(candidate: string): string {
   for (const name of [...url.searchParams.keys()]) {
     if (SECRET_QUERY_PATTERN.test(name)) url.searchParams.set(name, REDACTED);
   }
+
+  // The fragment is where OAuth implicit flow and several SSO providers return
+  // the access token, so it is the *most* likely place for a live credential in
+  // a URL, and it was the one place redaction did not look. It is parsed the
+  // same way as the query because it carries the same `a=b&c=d` shape.
+  if (url.hash.length > 1) {
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    let touched = false;
+    for (const name of [...fragment.keys()]) {
+      if (SECRET_QUERY_PATTERN.test(name)) {
+        fragment.set(name, REDACTED);
+        touched = true;
+      }
+    }
+    if (touched) url.hash = `#${fragment.toString()}`;
+  }
   // `URL` percent-encodes the redaction marker; put it back so the output reads
   // the same everywhere a reader might look for it.
   return url.toString().replace(/%5Bredacted%5D/gi, REDACTED) + trailing;

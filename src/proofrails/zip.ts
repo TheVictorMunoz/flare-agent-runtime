@@ -80,9 +80,18 @@ function findEndOfCentralDirectory(buffer: Buffer): number {
   throw new Error('Not a ZIP archive: end-of-central-directory record not found');
 }
 
-export function listZipEntries(buffer: Buffer): ZipEntry[] {
+export function listZipEntries(buffer: Buffer, maxEntries = Number.POSITIVE_INFINITY): ZipEntry[] {
   const eocd = findEndOfCentralDirectory(buffer);
   const entryCount = buffer.readUInt16LE(eocd + 10);
+  // Checked against the *declared* count before the directory is walked. The
+  // limit existed to make a hostile archive cheap to reject, and applying it
+  // only to the parsed result meant a header claiming 65535 entries was fully
+  // parsed first.
+  if (entryCount > maxEntries) {
+    throw new ZipLimitExceededError(
+      `ZIP declares ${entryCount} entries, above the ${maxEntries} entry limit`,
+    );
+  }
   let cursor = buffer.readUInt32LE(eocd + 16);
   const entries: ZipEntry[] = [];
 
@@ -156,12 +165,7 @@ export function readZip(
   buffer: Buffer,
   limits: ZipLimits = DEFAULT_ZIP_LIMITS,
 ): Map<string, Buffer> {
-  const entries = listZipEntries(buffer);
-  if (entries.length > limits.maxEntries) {
-    throw new ZipLimitExceededError(
-      `ZIP declares ${entries.length} entries, above the ${limits.maxEntries} entry limit`,
-    );
-  }
+  const entries = listZipEntries(buffer, limits.maxEntries);
 
   // Total declared size is checked up front so an archive of many
   // individually-legal entries cannot add up to an illegal whole.
