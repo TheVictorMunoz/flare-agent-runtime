@@ -672,6 +672,9 @@ Real ones only.
   API-stability promise about security defaults.
 - [`CHANGELOG.md`](CHANGELOG.md) — every release, with a **Security defaults**
   heading whenever an upgrade changes what an agent may do.
+- [`docs/release-checklist.md`](docs/release-checklist.md) — every release gate
+  with its current status and where the evidence is, including the ones that are
+  still NO.
 
 ## Verifying what you installed
 
