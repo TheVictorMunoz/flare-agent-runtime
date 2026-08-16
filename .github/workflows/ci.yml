@@ -96,13 +96,16 @@ jobs:
       - name: Pack
         run: npm pack --pack-destination /tmp
 
-      # Installing the tarball offline in an empty directory is what catches a
-      # missing `files` entry or an import that only resolves from the repo.
+      # Installing the tarball in an empty directory is what catches a missing
+      # `files` entry or an import that only resolves from the repo. Not
+      # `--offline`: the consumer's transitive dependencies are not in the
+      # runner's cache, and this test is about the package being self-contained
+      # in its declarations, not about installing without a network.
       - name: Install and smoke test the tarball
         run: |
           mkdir /tmp/consumer && cd /tmp/consumer
           npm init -y >/dev/null
-          npm install --offline /tmp/flare-agent-runtime-*.tgz
+          npm install /tmp/flare-agent-runtime-*.tgz
           node --input-type=module -e "
             import { createFlareAgentRuntime, X402Client } from 'flare-agent-runtime';
             if (typeof createFlareAgentRuntime !== 'function') throw new Error('missing export');
