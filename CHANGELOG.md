@@ -1,0 +1,80 @@
+# Changelog
+
+Notable changes to `flare-agent-runtime`. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Pre-1.0, a minor version may change any exported signature. A **Security
+defaults** heading is used whenever an upgrade changes what an agent is allowed
+to do without the owner editing their policy. Read those entries before
+upgrading; nothing else in a release can widen your agent's authority.
+
+## [0.1.0] - 2026-08-16
+
+First published release.
+
+### Added
+
+- **Policy gate.** Every value-moving action goes
+  `normalize → evaluate → approval → reserve → sign → broadcast → settle → audit`.
+  A `REQUIRE_APPROVAL` decision throws before any reservation and before any
+  signer is touched.
+- **Signers.** EVM and XRPL, reachable only by presenting an
+  `AuthorizationGrant` the wallet minted itself and still recognises. Grants are
+  single-use and tracked by object identity.
+- **Flare integrations.** FTSO v2 reads, contract registry resolution, FAssets
+  settings and action preparation, Smart Account and XRPL payment preparation.
+  See the integration status table in `README.md` for exactly how far each one
+  goes; several are prepare-only by design.
+- **x402 client** with EIP-3009 authorization, policy-gated payment, and
+  reconciliation that never pays twice on a lost or conflicting response.
+- **MCP server** exposing 31 tools, and a CLI.
+- **Persistence** via `node:sqlite`, falling back to in-memory with a warning.
+
+### Security
+
+Seventeen defects found by adversarial review and fixed before this release.
+The full record, including two cases where a fix introduced or missed a defect,
+is in `docs/b3-findings.md`.
+
+- **FLARE-RT-001 (High).** The XRPL signing route compared payment identity
+  fields and signed whatever else the caller supplied. A valid 1 XRP grant could
+  reach the signer carrying `Fee: 1000000000`. The transaction envelope is now
+  bounded: `xrpl.maxFeeDrops` ceiling, mandatory `Fee`/`Sequence`/
+  `LastLedgerSequence`, a strict field allowlist, `Flags` absent or zero, and
+  `xrpl.maxLedgerValidityWindow` on the replay window.
+- **FLARE-RT-002 (Medium).** Consumed grants were evicted past 512 entries,
+  which silently revoked the ability to settle an already-signed transaction.
+  Eviction is gone; the runtime now refuses to sign with
+  `ReconciliationRequiredError` rather than forgetting a signature.
+- **FLARE-RT-003 (Medium).** `x402` `inspect` and `fetch` reached the network
+  before policy ran, so an agent-chosen URL could read internal addresses. All
+  outbound requests now pass a shared guard first.
+- **FLARE-RT-004 (Low).** Redaction missed URL query credentials, bearer tokens
+  and the OAuth fragment, and x402 payment rows bypassed it entirely.
+- **FLARE-RT-005 (Medium).** Evidence bundles were downloaded and inflated
+  without bounds.
+
+### Security defaults
+
+These are the defaults a new policy gets. All of them fail closed.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `xrpl.maxFeeDrops` | `1000` | Caps the XRPL fee at 0.001 XRP |
+| `xrpl.maxLedgerValidityWindow` | `200` | Bounds how long a signed blob stays submittable |
+| `http.allowedSchemes` | `['https:']` | Plaintext outbound requests are refused |
+| `http.allowPrivateNetworks` | `false` | Loopback, RFC1918 and link-local are unreachable |
+| `http.maxRedirects` | `3` | Every hop is re-checked |
+| `gas.maxFeePerGasWei` | `5000` gwei | Non-null, because unset used to mean unbounded |
+| `contracts.default` | `deny` | Unknown contracts are not callable |
+| `simulation.requireForEvmWrites` | `true` | A failing simulation blocks the write |
+| `networks` | none | Mainnet is never implicit |
+
+### Known limitations
+
+Stated in full under "Current limitations" in `README.md`. The short version:
+FDC attestation is not performed, FAssets minting is prepare-only, the FCC
+adapter is generic and mock-tested, Protocol Managed Wallets are interface-only,
+and this software has not been audited by a third-party security firm.
+
+[0.1.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.0

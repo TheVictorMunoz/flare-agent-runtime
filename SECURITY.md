@@ -4,11 +4,18 @@
 
 **This software has not been audited by a third-party security firm.**
 
-It has been through **two rounds of independent adversarial review**, in which a
-reviewer was asked to break the signer boundary rather than to confirm it. Nine
-defects were found across those rounds and all nine are fixed, each with a
-regression test in `tests/attack/`. Findings and remediation are recorded in
-`docs/b3-findings.md`.
+It has been through **two rounds of independent adversarial review and one
+independent production-readiness audit**, in which a reviewer was asked to break
+the signer boundary rather than to confirm it. Seventeen defects were found
+across those rounds and all seventeen are fixed, each with a regression test in
+`tests/attack/`. Findings and remediation are recorded in `docs/b3-findings.md`.
+
+Two of those are worth knowing before you trust the count. The audit found a
+High severity defect in the same XRPL signing method an earlier round had
+already repaired, and one Medium defect that an earlier *fix* had introduced. A
+subsequent pass over the audit's own remediations found three more. Each round
+found real defects the previous round missed, which is the honest argument for
+why a third-party audit would still be worth doing.
 
 That is meaningful assurance and it is not an audit. Adversarial review finds
 what a reviewer thought to try; an audit is a systematic examination by a firm
@@ -42,10 +49,23 @@ on a test, and which only on an argument about the code.
 
 ## Reporting a vulnerability
 
-Report privately rather than through a public issue.
+Use **GitHub private vulnerability reporting**: go to the
+[Security tab](https://github.com/TheVictorMunoz/flare-agent-runtime/security/advisories/new)
+and open a draft advisory. It is private to the maintainers, it does not require
+an email address from you, and it gives us a place to work on a fix and a CVE
+together before anything is public.
+
+Do not open a public issue for a security defect.
 
 Please include what you were able to do, how to reproduce it, and which claim in
-`docs/security.md` or `docs/threat-model.md` it falsifies.
+`docs/security.md` or `docs/threat-model.md` it falsifies. A failing test against
+this repository is the most useful form.
+
+**What to expect.** Acknowledgement within 3 working days and an assessment
+within 10. If a report is valid we will agree a disclosure date with you, credit
+you unless you prefer otherwise, and publish the advisory alongside the fix. This
+is a pre-1.0 project maintained by one person, so those are commitments about
+attention and honesty, not a funded 24/7 response.
 
 ## The finding that matters most
 
@@ -74,5 +94,17 @@ are documented as out of scope in `docs/threat-model.md` and are not defects.
 
 ## Supported versions
 
-Pre-1.0. Only the current `main` receives fixes. There is no backport policy and
-no stability guarantee on any API.
+Pre-1.0. Only the latest published minor receives fixes, and only the current
+`main` is developed. There is no backport policy.
+
+| Version | Supported |
+|---|---|
+| 0.1.x | Yes |
+| < 0.1 | No, never published |
+
+**API stability.** Pre-1.0 means a minor version may change any exported
+signature. What will not change silently is a *security default*: the fee
+ceilings, the URL policy, `allowPrivateNetworks`, the contract deny-by-default
+and the approval gate. Loosening any of those requires a minor bump and an entry
+in `CHANGELOG.md` under a "Security defaults" heading, so an upgrade cannot
+quietly widen what your agent may do.

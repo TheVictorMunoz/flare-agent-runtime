@@ -22,11 +22,44 @@ skips it.
 | Adversarial review | **Two adversarial rounds plus an independent production-readiness audit**, seventeen defects found and fixed, each with a regression test. The audit found five the earlier rounds missed, including one *introduced* by an earlier fix, and an adversarial pass over those remediations found three more; see [`docs/b3-findings.md`](docs/b3-findings.md) |
 
 **What "not audited" means here, precisely.** No third-party security firm has
-reviewed this. Two rounds of independent adversarial review were commissioned and
-every finding was fixed, but that is not the same thing as an audit, and for a
-component that stands between an agent and a signer the distinction matters.
+reviewed this. Two rounds of independent adversarial review and one
+production-readiness audit were commissioned and every finding was fixed, but
+that is not the same thing as an audit by a firm carrying professional
+responsibility for the result, and for a component that stands between an agent
+and a signer the distinction matters.
 [`docs/pre-trust-review.md`](docs/pre-trust-review.md) lists exactly what has and
 has not been verified, so you can make your own call rather than take mine.
+
+## Integration status
+
+How far each integration actually goes. "Prepare-only" means the runtime builds
+and policy-checks the exact call and does not complete the protocol round trip:
+useful, and not the same as the feature working end to end.
+
+| Integration | Status | Live-verified | What it does not do |
+|---|---|---|---|
+| **FTSO v2** | Complete | Flare mainnet and Coston2 reads, feeds age-bounded | — |
+| **Contract registry** | Complete | Mainnet and Coston2 resolution plus deployed bytecode | — |
+| **EVM signing** | Complete | Signed native, `WNat.deposit()` and ERC-20 transfers on Coston2, confirmed on chain | Mainnet execution is untested |
+| **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested |
+| **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator | Induced-failure paths are tested against self-authored mocks only |
+| **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding is fixture-tested | Hash-committed executor acceptance has never been observed |
+| **FAssets** | Prepare-only | Coston2 settings and agent discovery | No reserve, mint or redeem has been executed. Direct minting is not end to end |
+| **FDC** | Registry-aware only | Contract resolution | No attestation request, proof generation or verification. Obtaining the attestation is an external round trip you must perform |
+| **FCC / TEE** | Generic adapter, mock-tested | Nothing | No named TEE endpoint has been contacted and no attestation is validated. Treat it as an untested proxy shape |
+| **Protocol Managed Wallets** | Interface only | Nothing | `ExternalChainSigner` is an extension point. No adapter ships and none is faked |
+| **ProofRails** | Integrated, unverified | Nothing end to end | No genuine receipt or evidence bundle has been verified by this runtime |
+
+## Compatibility
+
+| | Supported |
+|---|---|
+| Node | 22.5 or newer, and 24. `node:sqlite` sets the floor |
+| Module system | ESM only. `require()` fails by design |
+| Operating systems | Linux and Windows, both in CI. macOS untested in CI |
+| Flare networks | Flare 14, Coston2 114, Songbird 19, Coston 16. Mainnet read paths verified; mainnet writes untested |
+| XRPL networks | mainnet, testnet, devnet. Testnet verified end to end |
+| Package manager | npm. The lockfile is npm v3 format |
 
 Testnet use is well covered. Before putting material value behind it on mainnet,
 read that document.
@@ -60,6 +93,10 @@ FTSO/FDC ProofRails |     FXRP        XRPL
  DeFi              TEE
 
 Future-compatible: PMW -> XRPL / BTC / DOGE external signing
+
+Solid legs are FTSO, x402, EVM and XRPL signing. FDC is registry-aware
+only, FAssets and Smart Accounts are prepare-only, FCC is a generic
+mock-tested adapter, and PMW is an interface. See "Integration status".
 ```
 
 This is a runtime and SDK, not an example agent, and not another LLM framework.
@@ -625,7 +662,30 @@ Real ones only.
   ABI-configurable calls. No specific Flare dApp addresses are baked in, because
   stale addresses are worse than none.
 
+## Operating it
+
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) — every error this runtime
+  raises deliberately, and what it means.
+- [`docs/runbook.md`](docs/runbook.md) — incident procedures for value in
+  flight, key compromise, rollback, and what to alert on.
+- [`SECURITY.md`](SECURITY.md) — disclosure process, response times, and the
+  API-stability promise about security defaults.
+- [`CHANGELOG.md`](CHANGELOG.md) — every release, with a **Security defaults**
+  heading whenever an upgrade changes what an agent may do.
+
+## Verifying what you installed
+
+Releases are published from GitHub Actions with npm provenance, built from a
+tagged commit. Nothing is published from a laptop.
+
+```bash
+npm audit signatures
+```
+
+A release without provenance did not come from the release workflow.
+
 ## License
 
 MIT. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for upstream
-attribution.
+attribution and [`LICENSES.md`](LICENSES.md) for the generated inventory of every
+production dependency.
