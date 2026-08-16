@@ -118,6 +118,7 @@ export function buildHarness(
     startMs?: number;
     withEvmSigner?: boolean;
     withXrplSigner?: boolean;
+    maxOutstandingSignedGrants?: number;
   } = {},
 ): Harness {
   const clock = new FixedClock(options.startMs ?? Date.parse('2026-08-10T12:00:00Z'));
@@ -144,6 +145,9 @@ export function buildHarness(
     logger: silentLogger,
     ...(options.withEvmSigner === false ? {} : { evmSigner }),
     ...(options.withXrplSigner === false ? {} : { xrplSigner }),
+    ...(options.maxOutstandingSignedGrants !== undefined
+      ? { maxOutstandingSignedGrants: options.maxOutstandingSignedGrants }
+      : {}),
   });
 
   return { wallet, engine, store, approvals, clock, evmSigner, xrplSigner };

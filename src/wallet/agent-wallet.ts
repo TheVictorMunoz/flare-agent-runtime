@@ -96,6 +96,11 @@ export interface AgentWalletOptions {
   logger: Logger;
   evmSigner?: EvmSigner | undefined;
   xrplSigner?: XrplSigner | undefined;
+  /**
+   * How many signed-but-unsettled grants may be outstanding before signing
+   * stops. Defaults to 512. See `#maxOutstandingSignedGrants`.
+   */
+  maxOutstandingSignedGrants?: number | undefined;
 }
 
 export class AgentWallet {
@@ -115,8 +120,24 @@ export class AgentWallet {
    *
    * Bookkeeping — `markSubmitted`, `settle`, `release` — must keep working after
    * a grant has been consumed, or a signed transaction could never be recorded.
+   *
+   * Entries leave this set only through `retireGrant`, which runs on settle and
+   * release. Nothing evicts a grant that has not reached one of those terminal
+   * states. An earlier version bounded the set by dropping the oldest entry
+   * past 512, which silently revoked the ability to settle a transaction that
+   * had already been signed and possibly broadcast (FLARE-RT-002): creating an
+   * unrelated 513th grant made the first one un-reconcilable.
    */
   readonly #consumedGrants = new Set<AuthorizationGrant>();
+  /**
+   * Ceiling on grants that have signed but not settled.
+   *
+   * Unsettled signed grants are outstanding liabilities, not cache entries, so
+   * the response to too many of them is to stop signing and say so — not to
+   * forget one. Reaching this ceiling means settle/release is not being called,
+   * which is an operator problem that must surface rather than accumulate.
+   */
+  readonly #maxOutstandingSignedGrants: number;
   /** Cached public address of the EVM signer, for the synchronous payer check. */
   #evmSignerAddress: string | undefined;
 
@@ -136,6 +157,29 @@ export class AgentWallet {
     this.logger = options.logger;
     this.#evmSigner = options.evmSigner;
     this.#xrplSigner = options.xrplSigner;
+    this.#maxOutstandingSignedGrants = options.maxOutstandingSignedGrants ?? 512;
+  }
+
+  /**
+   * How many grants have signed and not yet settled or released.
+   *
+   * These are the in-process records that let `settle`/`release` recognise a
+   * grant. They do not survive a restart — the durable record of the same work
+   * is the spend ledger, where a signed action sits in `reserved` or
+   * `submitted` until it is closed out. After a crash, recover by listing those
+   * states through the store rather than by expecting a grant object to still
+   * exist; see `outstandingSignedActions`.
+   */
+  outstandingSignedGrantCount(): number {
+    return this.#consumedGrants.size;
+  }
+
+  /**
+   * The durable view of the same question, for reconciliation after a restart:
+   * spend records that were reserved or broadcast and never closed out.
+   */
+  async outstandingSignedActions(): Promise<SpendRecord[]> {
+    return this.store.listSpend({ states: ['reserved', 'submitted'] });
   }
 
   /** Public address of the EVM signer, or undefined when none is configured. */
@@ -422,7 +466,24 @@ export class AgentWallet {
    * disabled a legitimate one, a denial of service against the honest path.
    */
   private assertGrantSignable(grant: AuthorizationGrant): void {
-    if (this.#liveGrants.has(grant)) return;
+    if (this.#liveGrants.has(grant)) {
+      // Refuse to add another outstanding liability when the ones already
+      // signed are not being closed out. Failing closed here is what lets
+      // `#consumedGrants` be unbounded-but-safe: nothing is ever evicted, so
+      // the set can only grow while settlement is neglected, and it stops
+      // growing before it becomes a leak.
+      if (this.#consumedGrants.size >= this.#maxOutstandingSignedGrants) {
+        throw new ReconciliationRequiredError(
+          `${this.#consumedGrants.size} grants have signed without being settled or released, at the limit of ${this.#maxOutstandingSignedGrants}. Settle or release the outstanding actions before signing again; list them with outstandingSignedActions().`,
+          {
+            outstanding: this.#consumedGrants.size,
+            limit: this.#maxOutstandingSignedGrants,
+            actionId: grant.actionId,
+          },
+        );
+      }
+      return;
+    }
     if (this.#consumedGrants.has(grant)) {
       throw new SignerUnavailableError(
         'This authorization grant has already been used to sign. A grant authorises exactly one signature; call authorize() again for another.',
@@ -437,13 +498,6 @@ export class AgentWallet {
   private consumeGrantForSigning(grant: AuthorizationGrant): void {
     if (this.#liveGrants.delete(grant)) {
       this.#consumedGrants.add(grant);
-      // Abandoned flows never call settle() or release(), so this set would grow
-      // for the life of the process. Insertion order is stable, so evicting the
-      // oldest bounds it without disturbing any in-flight settlement.
-      if (this.#consumedGrants.size > 512) {
-        const oldest = this.#consumedGrants.values().next();
-        if (!oldest.done) this.#consumedGrants.delete(oldest.value);
-      }
       return;
     }
     if (this.#consumedGrants.has(grant)) {
