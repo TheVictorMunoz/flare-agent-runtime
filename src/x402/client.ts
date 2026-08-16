@@ -27,6 +27,7 @@ import {
   X402ReconciliationRequiredError,
 } from '../core/errors.js';
 import { newIdempotencyKey, random32 } from '../core/ids.js';
+import { redactString } from '../core/redact.js';
 import type { Logger } from '../core/logger.js';
 import type { Address, Hex, JsonObject } from '../core/types.js';
 import {
@@ -147,6 +148,18 @@ export interface X402ClientOptions {
     token: Address,
     owner: Address,
   ) => Promise<{ raw: string; decimals: number; symbol: string } | undefined>;
+}
+
+/**
+ * Redact and bound a caller-supplied string before it is persisted.
+ *
+ * The length cap is minimization rather than defence: a business reference or a
+ * resource identifier has no reason to be a kilobyte, and an unbounded one is a
+ * place for a payload to sit in the database.
+ */
+function boundedText(value: string, limit = 512): string {
+  const safe = redactString(value);
+  return safe.length > limit ? `${safe.slice(0, limit)}…[truncated]` : safe;
 }
 
 function toRequestInit(init: X402FetchInit): {
@@ -452,10 +465,18 @@ export class X402Client {
       status: 'signed',
       createdAt: now,
       updatedAt: now,
-      ...(init.reference ? { businessReference: init.reference } : {}),
-      meta: { resource: action.resource ?? action.endpoint },
+      ...(init.reference ? { businessReference: boundedText(init.reference) } : {}),
+      meta: { resource: boundedText(action.resource ?? action.endpoint) },
     };
-    await this.store.createX402Payment(record);
+    // Audit rows go through `redact` in AuditLog, but payment rows are written
+    // straight to the store, and `endpoint`/`resource`/`businessReference` are
+    // caller text: an `?api_key=` in the URL was persisted verbatim
+    // (FLARE-RT-004). Request headers and bodies are deliberately not persisted
+    // at all — nothing above copies them into the record.
+    await this.store.createX402Payment({
+      ...record,
+      endpoint: boundedText(record.endpoint),
+    });
     return record;
   }
 
