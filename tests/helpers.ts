@@ -173,3 +173,15 @@ export function collectStrings(value: unknown, out: string[] = []): string[] {
   }
   return out;
 }
+
+/**
+ * DNS for unit tests.
+ *
+ * The outbound URL guard resolves hostnames (FLARE-RT-003), and test fixtures
+ * use names like `pay.example` that do not exist. Without this every x402 test
+ * would depend on a real resolver answering NXDOMAIN, which is both slow and a
+ * network dependency in a unit suite. Answers with a public address so the
+ * guard passes and the test reaches the check it is actually about; tests that
+ * exercise the guard itself supply their own resolver.
+ */
+export const publicTestDns = async (): Promise<string[]> => ['93.184.216.34'];

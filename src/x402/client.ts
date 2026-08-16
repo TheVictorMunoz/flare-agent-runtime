@@ -29,6 +29,12 @@ import {
 import { newIdempotencyKey, random32 } from '../core/ids.js';
 import type { Logger } from '../core/logger.js';
 import type { Address, Hex, JsonObject } from '../core/types.js';
+import {
+  DEFAULT_URL_POLICY,
+  guardedFetch,
+  type DnsResolver,
+  type UrlPolicy,
+} from '../core/url-policy.js';
 import type { Evaluation } from '../policy/engine.js';
 import type { Store, X402PaymentRecord } from '../persistence/types.js';
 import type { AgentWallet } from '../wallet/agent-wallet.js';
@@ -119,6 +125,16 @@ export interface X402ClientOptions {
   logger: Logger;
   fetchImpl?: typeof fetch;
   /**
+   * Bounds every outbound request this client makes, before the first one.
+   *
+   * The URL is agent-chosen, so without this an `x402_fetch` is a request
+   * forgery primitive against whatever the host can reach (FLARE-RT-003).
+   * Defaults to HTTPS-only, public destinations only, three redirect hops.
+   */
+  urlPolicy?: UrlPolicy;
+  /** Injectable DNS resolution, so tests can prove the check without a network. */
+  resolveDns?: DnsResolver;
+  /**
    * Whether to include split `v`/`r`/`s` alongside the packed signature.
    *
    * Defaults to `'include'`, which is what the ProofRails hosted facilitator
@@ -156,6 +172,8 @@ export class X402Client {
   private readonly clock: Clock;
   private readonly logger: Logger;
   private readonly fetchImpl: typeof fetch;
+  private readonly urlPolicy: UrlPolicy;
+  private readonly resolveDns: DnsResolver | undefined;
   private readonly readTokenBalance: X402ClientOptions['readTokenBalance'];
   private readonly signatureComponents: 'include' | 'omit';
 
@@ -165,8 +183,22 @@ export class X402Client {
     this.clock = options.clock;
     this.logger = options.logger;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.urlPolicy = options.urlPolicy ?? DEFAULT_URL_POLICY;
+    this.resolveDns = options.resolveDns;
     this.readTokenBalance = options.readTokenBalance;
     this.signatureComponents = options.signatureComponents ?? 'include';
+  }
+
+  /**
+   * The single outbound door.
+   *
+   * Every request this client makes goes through here, so `inspect` and `fetch`
+   * cannot drift apart on what they consider a legal destination — the audit
+   * found the check missing from both, and one guard is harder to half-apply
+   * than two.
+   */
+  private async guardedFetch(url: string, init: RequestInit): Promise<Response> {
+    return guardedFetch(this.fetchImpl, url, init, this.urlPolicy, this.resolveDns);
   }
 
   /**
@@ -175,7 +207,7 @@ export class X402Client {
    */
   async inspect(url: string, init: X402FetchInit = {}): Promise<X402InspectResult> {
     const request = toRequestInit(init);
-    const response = await this.fetchImpl(url, {
+    const response = await this.guardedFetch(url, {
       method: request.method,
       headers: request.headers,
       ...(request.body !== undefined ? { body: request.body } : {}),
@@ -217,7 +249,7 @@ export class X402Client {
     const request = toRequestInit(init);
     const timeoutMs = init.timeoutMs ?? 30_000;
 
-    const first = await this.fetchImpl(url, {
+    const first = await this.guardedFetch(url, {
       method: request.method,
       headers: request.headers,
       ...(request.body !== undefined ? { body: request.body } : {}),
@@ -337,7 +369,7 @@ export class X402Client {
 
       let paid: Response;
       try {
-        paid = await this.fetchImpl(url, {
+        paid = await this.guardedFetch(url, {
           method: request.method,
           headers: {
             ...request.headers,
