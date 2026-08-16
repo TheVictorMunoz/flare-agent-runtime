@@ -22,6 +22,54 @@ export interface ZipEntry {
   offset: number;
 }
 
+/**
+ * Bounds on what an archive may expand to.
+ *
+ * An evidence bundle arrives from a URL on a receipt, so its contents are not
+ * the runtime's to trust. Deflate reaches roughly 1000:1 on repetitive input,
+ * which is what makes a few kilobytes of ZIP into gigabytes of resident memory
+ * — the classic decompression bomb, and FLARE-RT-005. Every limit below is
+ * checked from the central directory *before* any inflate runs, so a hostile
+ * archive is refused rather than survived.
+ *
+ * The defaults are far above any real ProofRails bundle, which holds a manifest
+ * and a handful of JSON documents.
+ */
+export interface ZipLimits {
+  /** Entries in the central directory. */
+  readonly maxEntries: number;
+  /** Uncompressed bytes for a single entry. */
+  readonly maxEntrySize: number;
+  /** Uncompressed bytes across the whole archive. */
+  readonly maxTotalSize: number;
+  /**
+   * Declared uncompressed:compressed ratio for a single entry.
+   *
+   * Set well above what ordinary content reaches. Evidence bundles are JSON and
+   * XML, which are repetitive enough to compress one or two orders of magnitude
+   * on their own, so a tight ratio would reject real bundles — and a limit that
+   * fires on legitimate input is one an operator raises until it never fires.
+   * The absolute byte caps above are the real bound; this is the cheap check
+   * that avoids spending CPU inflating something obviously hostile.
+   */
+  readonly maxCompressionRatio: number;
+}
+
+export const DEFAULT_ZIP_LIMITS: ZipLimits = {
+  maxEntries: 512,
+  maxEntrySize: 32 * 1024 * 1024,
+  maxTotalSize: 64 * 1024 * 1024,
+  maxCompressionRatio: 1000,
+};
+
+/** Refused rather than survived: an archive outside the configured bounds. */
+export class ZipLimitExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZipLimitExceededError';
+  }
+}
+
 /** Locate the end-of-central-directory record, tolerating a trailing comment. */
 function findEndOfCentralDirectory(buffer: Buffer): number {
   const minimum = 22;
@@ -58,7 +106,33 @@ export function listZipEntries(buffer: Buffer): ZipEntry[] {
   return entries;
 }
 
-export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
+/**
+ * Check one entry's declared sizes before anything is inflated.
+ *
+ * The declared size is what a bomb lies about, so it is not trusted on its own
+ * — `readZipEntry` caps the actual inflate output as well. Checking it here is
+ * what makes a hostile archive cheap to reject.
+ */
+function assertEntryWithinLimits(entry: ZipEntry, limits: ZipLimits): void {
+  if (entry.size > limits.maxEntrySize) {
+    throw new ZipLimitExceededError(
+      `ZIP entry ${entry.name} declares ${entry.size} bytes, above the ${limits.maxEntrySize} byte entry limit`,
+    );
+  }
+  if (entry.compressedSize > 0 && entry.size / entry.compressedSize > limits.maxCompressionRatio) {
+    throw new ZipLimitExceededError(
+      `ZIP entry ${entry.name} declares a compression ratio of ${Math.round(entry.size / entry.compressedSize)}:1, above the ${limits.maxCompressionRatio}:1 limit`,
+    );
+  }
+}
+
+export function readZipEntry(
+  buffer: Buffer,
+  entry: ZipEntry,
+  limits: ZipLimits = DEFAULT_ZIP_LIMITS,
+): Buffer {
+  assertEntryWithinLimits(entry, limits);
+
   if (buffer.readUInt32LE(entry.offset) !== LOCAL_FILE_HEADER) {
     throw new Error(`Corrupt ZIP: bad local header for ${entry.name}`);
   }
@@ -68,16 +142,49 @@ export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
   const raw = buffer.subarray(dataStart, dataStart + entry.compressedSize);
 
   if (entry.method === 0) return Buffer.from(raw);
-  if (entry.method === 8) return inflateRawSync(raw);
+  if (entry.method === 8) {
+    // `maxOutputLength` makes zlib stop allocating at the ceiling instead of
+    // inflating to completion and being checked afterwards. A header that
+    // understates the real size cannot get past this.
+    return inflateRawSync(raw, { maxOutputLength: limits.maxEntrySize });
+  }
   throw new Error(`Unsupported ZIP compression method ${entry.method} for ${entry.name}`);
 }
 
-/** Read a whole archive into a name-to-bytes map. */
-export function readZip(buffer: Buffer): Map<string, Buffer> {
+/** Read a whole archive into a name-to-bytes map, within `limits`. */
+export function readZip(
+  buffer: Buffer,
+  limits: ZipLimits = DEFAULT_ZIP_LIMITS,
+): Map<string, Buffer> {
+  const entries = listZipEntries(buffer);
+  if (entries.length > limits.maxEntries) {
+    throw new ZipLimitExceededError(
+      `ZIP declares ${entries.length} entries, above the ${limits.maxEntries} entry limit`,
+    );
+  }
+
+  // Total declared size is checked up front so an archive of many
+  // individually-legal entries cannot add up to an illegal whole.
+  const declaredTotal = entries.reduce((sum, entry) => sum + entry.size, 0);
+  if (declaredTotal > limits.maxTotalSize) {
+    throw new ZipLimitExceededError(
+      `ZIP declares ${declaredTotal} uncompressed bytes, above the ${limits.maxTotalSize} byte archive limit`,
+    );
+  }
+
   const files = new Map<string, Buffer>();
-  for (const entry of listZipEntries(buffer)) {
+  let total = 0;
+  for (const entry of entries) {
     if (entry.name.endsWith('/')) continue;
-    files.set(entry.name, readZipEntry(buffer, entry));
+    const contents = readZipEntry(buffer, entry, limits);
+    // Measured, not declared: this is the check that holds when the header lied.
+    total += contents.length;
+    if (total > limits.maxTotalSize) {
+      throw new ZipLimitExceededError(
+        `ZIP expanded past the ${limits.maxTotalSize} byte archive limit at entry ${entry.name}`,
+      );
+    }
+    files.set(entry.name, contents);
   }
   return files;
 }

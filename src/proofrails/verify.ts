@@ -27,7 +27,7 @@ import type {
   EvidenceVerification,
   ProofRailsReceipt,
 } from './types.js';
-import { readZip } from './zip.js';
+import { readZip, type ZipLimits } from './zip.js';
 
 export const EVIDENCE_ANCHOR_ABI = parseAbi([
   'event EvidenceAnchored(bytes32 bundleHash, address indexed sender, uint256 ts)',
@@ -60,6 +60,54 @@ export interface VerifyEvidenceOptions {
   fetchImpl?: typeof fetch;
   publicClient?: PublicClient;
   logger?: Logger;
+  /**
+   * Bounds on the evidence bundle. The URL comes from a receipt, so the bytes
+   * behind it are not the runtime's to trust: an unbounded download and an
+   * unbounded inflate are both denial of service on the verifier
+   * (FLARE-RT-005). Defaults are far above any real ProofRails bundle.
+   */
+  maxBundleBytes?: number;
+  bundleTimeoutMs?: number;
+  zipLimits?: ZipLimits;
+}
+
+/** 16 MiB. A real evidence bundle is orders of magnitude smaller. */
+const DEFAULT_MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Read a response body, stopping at `limit`.
+ *
+ * `response.arrayBuffer()` buffers whatever the server chooses to send, so a
+ * `Content-Length` header is not a bound — it is a claim, and a chunked
+ * response makes no claim at all. Streaming and counting is the only bound that
+ * holds.
+ */
+async function readBoundedBody(response: Response, limit: number): Promise<Buffer> {
+  const declared = Number(response.headers.get('content-length') ?? '0');
+  if (declared > limit) {
+    throw new Error(`Bundle declares ${declared} bytes, above the ${limit} byte limit`);
+  }
+
+  const body = response.body;
+  if (!body) return Buffer.from(await response.arrayBuffer());
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        throw new Error(`Bundle exceeded the ${limit} byte download limit`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks);
 }
 
 function sha256Buffer(buffer: Buffer): string {
@@ -95,6 +143,14 @@ export class EvidenceVerifier {
 
   private get fetchImpl(): typeof fetch {
     return this.options.fetchImpl ?? fetch;
+  }
+
+  private get maxBundleBytes(): number {
+    return this.options.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
+  }
+
+  private get bundleTimeoutMs(): number {
+    return this.options.bundleTimeoutMs ?? 60_000;
   }
 
   /** Resolve the EvidenceAnchor address and chain from the published registry. */
@@ -195,9 +251,11 @@ export class EvidenceVerifier {
       });
     } else {
       try {
-        const response = await this.fetchImpl(bundleUrl, { signal: AbortSignal.timeout(60_000) });
+        const response = await this.fetchImpl(bundleUrl, {
+          signal: AbortSignal.timeout(this.bundleTimeoutMs),
+        });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        bundle = Buffer.from(await response.arrayBuffer());
+        bundle = await readBoundedBody(response, this.maxBundleBytes);
         computedHash = sha256Buffer(bundle);
         checks.push({
           name: 'bundle_downloaded',
@@ -266,7 +324,7 @@ export class EvidenceVerifier {
   private checkManifest(bundle: Buffer, checks: EvidenceCheck[]): void {
     let files: Map<string, Buffer>;
     try {
-      files = readZip(bundle);
+      files = this.options.zipLimits ? readZip(bundle, this.options.zipLimits) : readZip(bundle);
     } catch (error) {
       checks.push({
         name: 'manifest_inventory',
