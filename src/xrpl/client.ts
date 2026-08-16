@@ -43,6 +43,11 @@ export interface PreparedXrplPayment {
   fee: string;
   lastLedgerSequence?: number | undefined;
   /**
+   * The validated ledger index autofill ran against. Passed to the wallet so
+   * it can bound how long the signed blob stays submittable.
+   */
+  ledgerIndexAtPrepare?: number | undefined;
+  /**
    * False when Sequence, Fee and LastLedgerSequence could not be filled in —
    * typically because the sending account is not funded yet. The transaction is
    * still returned so a prepare-only caller can inspect exactly what would be
@@ -182,11 +187,17 @@ export class XrplClient {
 
     try {
       const filled = (await client.autofill(payment)) as Payment;
+      // Read after autofill so the reference can only be at or behind the
+      // ledger the expiry was derived from, never ahead of it.
+      const ledgerIndexAtPrepare = client.getLedgerIndex
+        ? await client.getLedgerIndex().catch(() => undefined)
+        : undefined;
       return {
         action,
         transaction: filled,
         fee: String(filled.Fee ?? '0'),
         lastLedgerSequence: filled.LastLedgerSequence,
+        ledgerIndexAtPrepare,
         autofilled: true,
       };
     } catch (error) {
@@ -234,6 +245,9 @@ export class XrplClient {
     const client = await this.connect();
     const signed = await wallet.signXrplTransaction(grant, {
       transaction: prepared.transaction as unknown as Record<string, unknown>,
+      ...(prepared.ledgerIndexAtPrepare !== undefined
+        ? { ledgerIndexAtPrepare: prepared.ledgerIndexAtPrepare }
+        : {}),
     });
 
     // Record submission before the network call: an XRPL payment that lands

@@ -732,6 +732,126 @@ export class AgentWallet {
         { actionHash: grant.actionHash, mismatches: mismatches.join(',') },
       );
     }
+
+    this.assertXrplEnvelopeWithinPolicy(grant, request);
+  }
+
+  /**
+   * Bound the parts of an XRPL transaction that are signed but not derivable
+   * from the authorized action.
+   *
+   * Matching the payment identity fields is not enough. Every field in the
+   * object is covered by the signature, so anything left uncompared was
+   * attacker-chosen: a valid 1 XRP payment grant could carry `Fee:
+   * 1000000000` (1000 XRP) to the signer, and `tfPartialPayment` could turn
+   * `Amount` from an exact delivery into a ceiling (FLARE-RT-001).
+   *
+   * The fee, sequence and expiry cannot be bound by equality — the executor
+   * autofills them from the ledger — so this mirrors `assertFeeWithinPolicy`
+   * on the EVM side: mandatory presence, type checks, and a policy ceiling.
+   * Everything outside the known set is rejected rather than ignored, so a
+   * field added by a future XRPL amendment cannot silently ride along.
+   */
+  private assertXrplEnvelopeWithinPolicy(
+    grant: AuthorizationGrant,
+    request: XrplTransactionRequest,
+  ): void {
+    const tx = request.transaction as Record<string, unknown>;
+    const xrpl = this.engine.currentPolicy.xrpl;
+    const problems: string[] = [];
+
+    // Fields bound by equality above, plus the envelope fields bounded here.
+    // Anything else is not authorised and is not signed.
+    const allowed = new Set([
+      'TransactionType',
+      'Account',
+      'Destination',
+      'Amount',
+      'DestinationTag',
+      'Memos',
+      'Fee',
+      'Sequence',
+      'LastLedgerSequence',
+      'Flags',
+      'SigningPubKey',
+      'NetworkID',
+    ]);
+    const unexpected = Object.keys(tx).filter((key) => !allowed.has(key));
+    if (unexpected.length > 0) {
+      problems.push(`unauthorised transaction fields: ${unexpected.sort().join(', ')}`);
+    }
+
+    // A ceiling that only applies when the caller chooses to send the field is
+    // not a ceiling, so presence is mandatory — the same reasoning that makes
+    // `gas` and `maxFeePerGas` mandatory for EVM.
+    const integerOf = (name: string): bigint | undefined => {
+      const raw = tx[name];
+      if (raw === undefined) {
+        problems.push(`${name} is required so the XRPL envelope can be bounded`);
+        return undefined;
+      }
+      if (typeof raw !== 'string' && typeof raw !== 'number') {
+        problems.push(`${name} must be an integer of drops or ledgers`);
+        return undefined;
+      }
+      const text = String(raw);
+      if (!/^\d+$/.test(text)) {
+        problems.push(`${name} must be a non-negative integer, received ${text}`);
+        return undefined;
+      }
+      return BigInt(text);
+    };
+
+    const fee = integerOf('Fee');
+    if (fee !== undefined && fee > BigInt(xrpl.maxFeeDrops)) {
+      problems.push(`Fee ${fee} drops exceeds xrpl.maxFeeDrops ${xrpl.maxFeeDrops}`);
+    }
+
+    integerOf('Sequence');
+
+    // A signed blob stays submittable until this ledger closes. Absent, it
+    // never expires; unbounded, the replay window is unbounded. The offset is
+    // only meaningful against the ledger the transaction was filled at, so it
+    // is checked whenever the caller supplies that reference.
+    const lastLedger = integerOf('LastLedgerSequence');
+    if (lastLedger !== undefined && lastLedger === 0n) {
+      problems.push('LastLedgerSequence must be a positive ledger index');
+    }
+    const reference = request.ledgerIndexAtPrepare;
+    if (reference !== undefined && lastLedger !== undefined) {
+      const window = lastLedger - BigInt(reference);
+      if (window > BigInt(xrpl.maxLedgerValidityWindow)) {
+        problems.push(
+          `LastLedgerSequence is ${window} ledgers ahead of ledger ${reference}, exceeding xrpl.maxLedgerValidityWindow ${xrpl.maxLedgerValidityWindow}`,
+        );
+      }
+    }
+
+    // `tfPartialPayment` turns `Amount` into a maximum rather than an exact
+    // delivery, which changes what the authorized payment means. No Payment
+    // flag is authorised by an action today, so the only accepted values are
+    // absent and zero.
+    const flags = tx['Flags'];
+    if (flags !== undefined && Number(flags) !== 0) {
+      problems.push(
+        `Flags ${String(flags)} is not authorised; no payment flag is covered by a grant`,
+      );
+    }
+
+    // An empty `SigningPubKey` is how xrpl.js marks a multisign payload; a
+    // populated one names the key that will sign. Neither is chosen by the
+    // caller here, so only the autofilled placeholder is accepted.
+    const signingPubKey = tx['SigningPubKey'];
+    if (signingPubKey !== undefined && String(signingPubKey) !== '') {
+      problems.push('SigningPubKey is set by the signer and must not be supplied by the caller');
+    }
+
+    if (problems.length > 0) {
+      throw new SignerUnavailableError(
+        `The XRPL transaction envelope is outside the owner's policy: ${problems.join('; ')}.`,
+        { actionHash: grant.actionHash, problems: problems.join('; ') },
+      );
+    }
   }
 
   /** Sign an EVM transaction. Requires a live grant for this exact action. */

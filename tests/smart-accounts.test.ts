@@ -228,13 +228,17 @@ describe('smart accounts: prepare-only and signer modes', () => {
 
     const action = xrplPayment();
     const grant = await wallet.authorize(action);
-    // The transaction presented must be the one that was authorized.
+    // The transaction presented must be the one that was authorized, and its
+    // envelope must be within policy (FLARE-RT-001).
     await wallet.signXrplTransaction(grant, {
       transaction: {
         TransactionType: 'Payment',
         Account: action.account,
         Destination: action.destination,
         Amount: action.amountDrops,
+        Fee: '12',
+        Sequence: 42,
+        LastLedgerSequence: 5_000_020,
       },
     });
     expect(xrplSigner.signCallCount).toBe(1);

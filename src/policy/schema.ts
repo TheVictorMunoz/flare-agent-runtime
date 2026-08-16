@@ -178,6 +178,24 @@ export const policySchema = z
         /** Require the destination to be a registered Smart Account provider wallet. */
         requireSmartAccountDestination: z.boolean().default(false),
         allowedNetworks: z.array(z.enum(['mainnet', 'testnet', 'devnet'])).default(['testnet']),
+        /**
+         * Ceiling on the `Fee` field of a signed XRPL transaction, in drops.
+         *
+         * The fee is not derivable from the authorized action — the executor
+         * autofills it from ledger load — so it cannot be bound by equality and
+         * is bounded by policy instead, exactly as `gas.maxFeePerGasWei` bounds
+         * the EVM side. A reference transaction costs 10 drops; the default
+         * leaves three orders of magnitude of headroom for load spikes while
+         * keeping the worst case at 0.001 XRP (FLARE-RT-001).
+         */
+        maxFeeDrops: baseUnits.default('1000'),
+        /**
+         * Ceiling on how far ahead of the account's current sequence a signed
+         * `LastLedgerSequence` may sit, in ledgers. A signed blob stays valid
+         * until that ledger closes, so an unbounded value is an unbounded
+         * replay window. ~4s per ledger, so 200 is about 13 minutes.
+         */
+        maxLedgerValidityWindow: z.number().int().positive().default(200),
       })
       .strict()
       .default({
@@ -186,6 +204,8 @@ export const policySchema = z
         blockedDestinations: [],
         requireSmartAccountDestination: false,
         allowedNetworks: ['testnet'],
+        maxFeeDrops: '1000',
+        maxLedgerValidityWindow: 200,
       }),
 
     fcc: z

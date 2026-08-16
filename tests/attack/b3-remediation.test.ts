@@ -380,6 +380,9 @@ describe('B3-04: XRPL routing and instruction metadata are bound', () => {
     const { wallet, xrplSigner } = buildHarness(xrplPolicy);
     const grant = await wallet.authorize(action);
 
+    // Fee, Sequence and LastLedgerSequence are what an autofill supplies and
+    // are mandatory at the signing boundary (FLARE-RT-001); see
+    // `xrpl-envelope.test.ts` for the bounds on each.
     await wallet.signXrplTransaction(grant, {
       transaction: {
         TransactionType: 'Payment',
@@ -387,6 +390,9 @@ describe('B3-04: XRPL routing and instruction metadata are bound', () => {
         Destination: XRPL_DESTINATION,
         Amount: '1000000',
         Memos: [{ Memo: { MemoData: `FE${'11'.repeat(32)}` } }],
+        Fee: '12',
+        Sequence: 42,
+        LastLedgerSequence: 5_000_020,
       },
     });
     expect(xrplSigner.signCallCount).toBe(1);
