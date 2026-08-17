@@ -23,6 +23,7 @@ import {
   USDT0,
   basePolicy,
   buildHarness,
+  publicTestDns,
 } from './helpers.js';
 
 const ENDPOINT = 'https://app.proofrails.com/v1/x402/premium/fx-lookup';
@@ -107,6 +108,7 @@ function buildClient(policy: ReturnType<typeof x402Policy>, fetchImpl: typeof fe
     clock: harness.clock,
     logger: silentLogger,
     fetchImpl,
+    resolveDns: publicTestDns,
   });
   return { ...harness, client };
 }

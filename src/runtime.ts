@@ -707,6 +707,10 @@ export async function createFlareAgentRuntime(
     clock,
     logger,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    // The owner's `http` policy is what bounds an agent-chosen URL. Passing it
+    // here is what makes the guard live on the real runtime and not only in
+    // tests (FLARE-RT-003).
+    urlPolicy: policy.http,
     readTokenBalance: async (chainId, token, owner) => {
       if (chainId !== flare.chainId) return undefined;
       const balance = await flare.getTokenBalance(token, owner);

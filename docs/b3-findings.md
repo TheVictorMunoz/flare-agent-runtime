@@ -1,8 +1,20 @@
 # B3 signer-boundary adversarial findings
 
-Status: Review completed 2026-08-10; **all five findings remediated the same day**,
-each with a failing regression test observed first. Remediation detail is in
-"Remediation status" below. The claim as originally stated was **falsified**: the supplied public `AgentWallet` API can reach the recording signer for requests containing execution-relevant fields that the policy action did not bind, and one live grant can sign more than once.
+Status: Review completed 2026-08-10; the five B3 findings were remediated the
+same day and remain closed, each with a failing regression test observed first.
+The claim as originally stated was **falsified**: the supplied public
+`AgentWallet` API can reach the recording signer for requests containing
+execution-relevant fields that the policy action did not bind, and one live
+grant can sign more than once.
+
+**The round-2 "all five closed" verdict below was correct about B3-01 to B3-05
+and wrong to read as a clean signer boundary.** An independent production
+readiness audit on 2026-08-16 found five further defects at the same SHA,
+including a High one in the same XRPL signing method B3-04 had already touched,
+and one caused directly by the round-2 fix for B3-01. They are recorded in
+"Residual findings" at the end of this document and are now closed. Treat the
+per-round verdicts above as the record of each round, not as a statement about
+the boundary as a whole.
 
 This was an offline, independent adversarial probe using the repository's `RecordingEvmSigner` and `RecordingXrplSigner`. No funded key, testnet, mainnet, deployment, commit, push, or external system was used. This is **not an audit**. The appropriate status is: **adversarially probed by an independent agent**.
 
@@ -240,7 +252,7 @@ exploits stopped working, so the file still records what each one achieved.
 
 | Item | Review verdict | Now | Fix |
 |---|---|---|---|
-| B3-01 | Partially fixed; liveness break | **Closed** | `assertGrantSignable` checks the grant, the request is validated, and only then does `consumeGrantForSigning` spend it. All three steps are synchronous, so the original concurrency race stays closed while an invalid request no longer burns a valid grant. `#consumedGrants` is bounded at 512 entries, evicting oldest, so abandoned flows cannot grow it without limit. |
+| B3-01 | Partially fixed; liveness break | **Closed** | `assertGrantSignable` checks the grant, the request is validated, and only then does `consumeGrantForSigning` spend it. All three steps are synchronous, so the original concurrency race stays closed while an invalid request no longer burns a valid grant. `#consumedGrants` was bounded at 512 entries by evicting the oldest — **that part of this fix was itself a defect**, FLARE-RT-002 below, and has since been replaced. |
 | B3-02 | Not falsified; coverage incomplete | **Closed** | `gas` and `maxFeePerGas` are now *required* on every EVM signing request. The ceiling previously applied only to fields the caller chose to send, which is not a ceiling. |
 | B3-03 | Broken | **Closed** | `eip712Name` and `eip712Version` are mandatory at signing. An action that cannot state its EIP-712 domain is refused outright, which closes the directly-constructed action path that bypassed the conditional comparison. |
 | B3-04 | Broken | **Closed** | `MemoType` and `MemoFormat` are compared alongside `MemoData`, positionally, as a hex-encoded triple. |
@@ -275,3 +287,55 @@ broadcasts on Coston2 and real XRPL testnet payments both still complete.
    independently verified by that review. They are reproducible with the
    documented environment variables.
 3. Everything under "Residual limitations after remediation" above remains true.
+
+---
+
+## Residual findings — production readiness audit, 2026-08-16
+
+The independent review the section above called for was run as a production
+readiness audit against SHA `9ba4841`. Its verdict was **NOT READY TO ANNOUNCE**
+and it found five defects the B3 rounds had not, each with a recorded
+deterministic proof of concept. All five are now closed, each driven by a
+regression observed failing first.
+
+Two of them are worth reading as a lesson rather than a list. FLARE-RT-001 sits
+in `assertXrplRequestMatchesGrant`, the same method B3-04 had already been
+fixed in — B3-04 added the missing *payment* fields and left the *envelope*
+fields nobody had enumerated. FLARE-RT-002 was introduced by the round-2 fix for
+B3-01: the 512-entry bound added to stop a leak silently revoked the ability to
+settle an already-signed transaction. A fix is not a closed boundary, and a
+bound added without asking what the bounded thing is for can be worse than the
+leak it replaced.
+
+| ID | Severity | Defect | Closed by |
+|---|---|---|---|
+| FLARE-RT-001 | High | `assertXrplRequestMatchesGrant` compared the payment identity fields and signed whatever else the caller supplied. PoC reached the signer with `Fee: 1000000000` and `Sequence: 777` under a valid 1 XRP grant. | `assertXrplEnvelopeWithinPolicy`: `xrpl.maxFeeDrops` ceiling, mandatory `Fee`/`Sequence`/`LastLedgerSequence`, strict field allowlist, `Flags` absent or zero, `xrpl.maxLedgerValidityWindow`. `tests/attack/xrpl-envelope.test.ts` |
+| FLARE-RT-002 | Medium | `#consumedGrants` evicted the oldest entry past 512. Those entries are how `settle`/`markSubmitted`/`release` recognise an already-signed grant, so unrelated traffic made a broadcast transaction un-reconcilable. PoC signed 513 grants; settling the first was rejected. | Eviction removed; entries leave only on settle/release. `maxOutstandingSignedGrants` fails closed with `ReconciliationRequiredError` instead. `outstandingSignedActions()` is the durable view for restart recovery. `tests/attack/grant-lifecycle.test.ts` |
+| FLARE-RT-003 | Medium | `x402` `inspect`/`fetch` sent the agent-chosen URL to the network and consulted policy only on a 402. Any other status was fetched and returned with no policy involvement. PoC read a link-local URL. | `src/core/url-policy.ts`, shared by both entry points and run before the first request. Resolves and classifies addresses, HTTPS-only, no embedded credentials, manual redirect following with per-hop re-checks. Owner-controlled through the policy `http` block. `tests/x402-ssrf.test.ts` |
+| FLARE-RT-004 | Low | `redact()` never looked inside URLs or recognised bearer tokens, and `X402PaymentRecord` was written straight to the store, bypassing the redaction `AuditLog` applies. | URL query and userinfo redaction, auth-scheme and vendor-token patterns, and redaction plus length bounds on the x402 persistence path. `tests/redact.test.ts` |
+| FLARE-RT-005 | Medium | `readZip` inflated without bounds and `verifyReceipt` downloaded with `arrayBuffer()`. A receipt-supplied bundle URL could return a decompression bomb. | `ZipLimits` checked before inflate, zlib `maxOutputLength` so an understated header cannot get past, streamed and counted download. `tests/zip-limits.test.ts` |
+
+### Evidence
+
+```text
+npm run verify           338 passed  (format, lint, typecheck, unit, build)
+tests/attack/             75 passed
+```
+
+Counts are current at the time of writing; `npm run count:tests` prints them and
+`npm run verify` fails if the figure quoted in `README.md` has drifted.
+
+### Still open after this round
+
+1. **The audit was read-only and its fixes have not been independently
+   reviewed.** The same argument that justified the first two reviews applies to
+   this one. Nothing here has had a hostile pass over it.
+2. Live suites have not been re-run against these changes. The XRPL envelope
+   binding is the change most likely to reject legitimate traffic, because it
+   makes `Fee`, `Sequence` and `LastLedgerSequence` mandatory at the signing
+   boundary. Autofill supplies all three, so it should pass, but *should* is not
+   evidence and this is exactly what a funded testnet run is for.
+3. Remote provenance is still unverified. The audit's authenticated GitHub API
+   query returned 404 and `git ls-remote` returned 403, so remote visibility,
+   release tags, CI status and npm publication remain unconfirmed.
+4. Everything under "Residual limitations after remediation" above remains true.

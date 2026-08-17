@@ -96,6 +96,11 @@ export interface AgentWalletOptions {
   logger: Logger;
   evmSigner?: EvmSigner | undefined;
   xrplSigner?: XrplSigner | undefined;
+  /**
+   * How many signed-but-unsettled grants may be outstanding before signing
+   * stops. Defaults to 512. See `#maxOutstandingSignedGrants`.
+   */
+  maxOutstandingSignedGrants?: number | undefined;
 }
 
 export class AgentWallet {
@@ -115,8 +120,24 @@ export class AgentWallet {
    *
    * Bookkeeping — `markSubmitted`, `settle`, `release` — must keep working after
    * a grant has been consumed, or a signed transaction could never be recorded.
+   *
+   * Entries leave this set only through `retireGrant`, which runs on settle and
+   * release. Nothing evicts a grant that has not reached one of those terminal
+   * states. An earlier version bounded the set by dropping the oldest entry
+   * past 512, which silently revoked the ability to settle a transaction that
+   * had already been signed and possibly broadcast (FLARE-RT-002): creating an
+   * unrelated 513th grant made the first one un-reconcilable.
    */
   readonly #consumedGrants = new Set<AuthorizationGrant>();
+  /**
+   * Ceiling on grants that have signed but not settled.
+   *
+   * Unsettled signed grants are outstanding liabilities, not cache entries, so
+   * the response to too many of them is to stop signing and say so — not to
+   * forget one. Reaching this ceiling means settle/release is not being called,
+   * which is an operator problem that must surface rather than accumulate.
+   */
+  readonly #maxOutstandingSignedGrants: number;
   /** Cached public address of the EVM signer, for the synchronous payer check. */
   #evmSignerAddress: string | undefined;
 
@@ -136,6 +157,29 @@ export class AgentWallet {
     this.logger = options.logger;
     this.#evmSigner = options.evmSigner;
     this.#xrplSigner = options.xrplSigner;
+    this.#maxOutstandingSignedGrants = options.maxOutstandingSignedGrants ?? 512;
+  }
+
+  /**
+   * How many grants have signed and not yet settled or released.
+   *
+   * These are the in-process records that let `settle`/`release` recognise a
+   * grant. They do not survive a restart — the durable record of the same work
+   * is the spend ledger, where a signed action sits in `reserved` or
+   * `submitted` until it is closed out. After a crash, recover by listing those
+   * states through the store rather than by expecting a grant object to still
+   * exist; see `outstandingSignedActions`.
+   */
+  outstandingSignedGrantCount(): number {
+    return this.#consumedGrants.size;
+  }
+
+  /**
+   * The durable view of the same question, for reconciliation after a restart:
+   * spend records that were reserved or broadcast and never closed out.
+   */
+  async outstandingSignedActions(): Promise<SpendRecord[]> {
+    return this.store.listSpend({ states: ['reserved', 'submitted'] });
   }
 
   /** Public address of the EVM signer, or undefined when none is configured. */
@@ -422,7 +466,24 @@ export class AgentWallet {
    * disabled a legitimate one, a denial of service against the honest path.
    */
   private assertGrantSignable(grant: AuthorizationGrant): void {
-    if (this.#liveGrants.has(grant)) return;
+    if (this.#liveGrants.has(grant)) {
+      // Refuse to add another outstanding liability when the ones already
+      // signed are not being closed out. Failing closed here is what lets
+      // `#consumedGrants` be unbounded-but-safe: nothing is ever evicted, so
+      // the set can only grow while settlement is neglected, and it stops
+      // growing before it becomes a leak.
+      if (this.#consumedGrants.size >= this.#maxOutstandingSignedGrants) {
+        throw new ReconciliationRequiredError(
+          `${this.#consumedGrants.size} grants have signed without being settled or released, at the limit of ${this.#maxOutstandingSignedGrants}. Settle or release the outstanding actions before signing again; list them with outstandingSignedActions().`,
+          {
+            outstanding: this.#consumedGrants.size,
+            limit: this.#maxOutstandingSignedGrants,
+            actionId: grant.actionId,
+          },
+        );
+      }
+      return;
+    }
     if (this.#consumedGrants.has(grant)) {
       throw new SignerUnavailableError(
         'This authorization grant has already been used to sign. A grant authorises exactly one signature; call authorize() again for another.',
@@ -437,13 +498,6 @@ export class AgentWallet {
   private consumeGrantForSigning(grant: AuthorizationGrant): void {
     if (this.#liveGrants.delete(grant)) {
       this.#consumedGrants.add(grant);
-      // Abandoned flows never call settle() or release(), so this set would grow
-      // for the life of the process. Insertion order is stable, so evicting the
-      // oldest bounds it without disturbing any in-flight settlement.
-      if (this.#consumedGrants.size > 512) {
-        const oldest = this.#consumedGrants.values().next();
-        if (!oldest.done) this.#consumedGrants.delete(oldest.value);
-      }
       return;
     }
     if (this.#consumedGrants.has(grant)) {
@@ -730,6 +784,132 @@ export class AgentWallet {
       throw new SignerUnavailableError(
         `The XRPL transaction presented for signing does not match the authorized action (${mismatches.join(', ')} differ).`,
         { actionHash: grant.actionHash, mismatches: mismatches.join(',') },
+      );
+    }
+
+    this.assertXrplEnvelopeWithinPolicy(grant, request);
+  }
+
+  /**
+   * Bound the parts of an XRPL transaction that are signed but not derivable
+   * from the authorized action.
+   *
+   * Matching the payment identity fields is not enough. Every field in the
+   * object is covered by the signature, so anything left uncompared was
+   * attacker-chosen: a valid 1 XRP payment grant could carry `Fee:
+   * 1000000000` (1000 XRP) to the signer, and `tfPartialPayment` could turn
+   * `Amount` from an exact delivery into a ceiling (FLARE-RT-001).
+   *
+   * The fee, sequence and expiry cannot be bound by equality — the executor
+   * autofills them from the ledger — so this mirrors `assertFeeWithinPolicy`
+   * on the EVM side: mandatory presence, type checks, and a policy ceiling.
+   * Everything outside the known set is rejected rather than ignored, so a
+   * field added by a future XRPL amendment cannot silently ride along.
+   */
+  private assertXrplEnvelopeWithinPolicy(
+    grant: AuthorizationGrant,
+    request: XrplTransactionRequest,
+  ): void {
+    const tx = request.transaction as Record<string, unknown>;
+    const xrpl = this.engine.currentPolicy.xrpl;
+    const problems: string[] = [];
+
+    // Fields bound by equality above, plus the envelope fields bounded here.
+    // Anything else is not authorised and is not signed.
+    const allowed = new Set([
+      'TransactionType',
+      'Account',
+      'Destination',
+      'Amount',
+      'DestinationTag',
+      'Memos',
+      'Fee',
+      'Sequence',
+      'LastLedgerSequence',
+      'Flags',
+      'SigningPubKey',
+      'NetworkID',
+    ]);
+    const unexpected = Object.keys(tx).filter((key) => !allowed.has(key));
+    if (unexpected.length > 0) {
+      problems.push(`unauthorised transaction fields: ${unexpected.sort().join(', ')}`);
+    }
+
+    // A ceiling that only applies when the caller chooses to send the field is
+    // not a ceiling, so presence is mandatory — the same reasoning that makes
+    // `gas` and `maxFeePerGas` mandatory for EVM.
+    const integerOf = (name: string): bigint | undefined => {
+      const raw = tx[name];
+      if (raw === undefined) {
+        problems.push(`${name} is required so the XRPL envelope can be bounded`);
+        return undefined;
+      }
+      if (typeof raw !== 'string' && typeof raw !== 'number') {
+        problems.push(`${name} must be an integer of drops or ledgers`);
+        return undefined;
+      }
+      const text = String(raw);
+      if (!/^\d+$/.test(text)) {
+        problems.push(`${name} must be a non-negative integer, received ${text}`);
+        return undefined;
+      }
+      return BigInt(text);
+    };
+
+    const fee = integerOf('Fee');
+    if (fee !== undefined && fee > BigInt(xrpl.maxFeeDrops)) {
+      problems.push(`Fee ${fee} drops exceeds xrpl.maxFeeDrops ${xrpl.maxFeeDrops}`);
+    }
+
+    integerOf('Sequence');
+
+    // A signed blob stays submittable until this ledger closes. Absent, it
+    // never expires; unbounded, the replay window is unbounded. The offset is
+    // only meaningful against the ledger the transaction was filled at, so it
+    // is checked whenever the caller supplies that reference.
+    const lastLedger = integerOf('LastLedgerSequence');
+    if (lastLedger !== undefined && lastLedger === 0n) {
+      problems.push('LastLedgerSequence must be a positive ledger index');
+    }
+    const reference = request.ledgerIndexAtPrepare;
+    if (reference !== undefined && lastLedger !== undefined) {
+      const window = lastLedger - BigInt(reference);
+      if (window > BigInt(xrpl.maxLedgerValidityWindow)) {
+        problems.push(
+          `LastLedgerSequence is ${window} ledgers ahead of ledger ${reference}, exceeding xrpl.maxLedgerValidityWindow ${xrpl.maxLedgerValidityWindow}`,
+        );
+      }
+    }
+
+    // `tfPartialPayment` turns `Amount` into a maximum rather than an exact
+    // delivery, which changes what the authorized payment means. No Payment
+    // flag is authorised by an action today, so the only accepted values are
+    // absent and zero.
+    // Parsed the same strict way as Fee rather than with `Number()`. `Number([])`
+    // and `Number(['0'])` are both 0, so an empty array in this field read as
+    // "no flags set" and signed. Found by attacking this check rather than by
+    // restating it; see tests/attack/fix-bypass.test.ts.
+    if (tx['Flags'] !== undefined) {
+      const flags = integerOf('Flags');
+      if (flags !== undefined && flags !== 0n) {
+        problems.push(
+          `Flags ${String(tx['Flags'])} is not authorised; no payment flag is covered by a grant`,
+        );
+      }
+    }
+
+    // An empty `SigningPubKey` is how xrpl.js marks a multisign payload; a
+    // populated one names the key that will sign. Neither is chosen by the
+    // caller here, so only the autofilled placeholder is accepted.
+    const signingPubKey = tx['SigningPubKey'];
+    if (signingPubKey !== undefined && String(signingPubKey) !== '') {
+      problems.push('SigningPubKey is set by the signer and must not be supplied by the caller');
+    }
+
+    if (problems.length > 0) {
+      throw new SignerUnavailableError(
+        `The XRPL transaction envelope is outside the owner's policy: ${problems.join('; ')}.`,
+        { actionHash: grant.actionHash, problems: problems.join('; ') },
       );
     }
   }

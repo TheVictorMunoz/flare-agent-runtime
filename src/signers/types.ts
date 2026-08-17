@@ -51,6 +51,17 @@ export interface EvmSigner {
 export interface XrplTransactionRequest {
   /** An xrpl.js transaction object, already autofilled. */
   transaction: Record<string, unknown>;
+  /**
+   * The validated ledger index the transaction was autofilled against.
+   *
+   * `LastLedgerSequence` is how long the signed blob stays submittable, and it
+   * is only meaningful relative to a reference ledger. Supplying that reference
+   * lets the wallet bound the validity window against
+   * `xrpl.maxLedgerValidityWindow`. Callers that cannot supply it still get the
+   * fee cap and the envelope allowlist, but the window is not checked
+   * (FLARE-RT-001).
+   */
+  ledgerIndexAtPrepare?: number;
 }
 
 export interface XrplSignedTransaction {

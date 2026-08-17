@@ -39,7 +39,7 @@
     "test": "npm run check:platform && vitest run --project unit",
     "test:watch": "vitest --project unit",
     "test:live": "vitest run --project live",
-    "verify": "npm run check:platform && npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
+    "verify": "npm run check:platform && npm run format:check && npm run lint && npm run typecheck && npm run coverage && npm run count:tests && npm run build",
     "mcp": "node --no-warnings bin/flare-agent-mcp.mjs",
     "cli": "node --no-warnings bin/flare-agent.mjs",
     "example:basic": "tsx examples/basic-agent/index.ts",
@@ -47,7 +47,11 @@
     "example:xrp": "tsx examples/xrp-smart-account/index.ts",
     "example:fcc": "tsx examples/fcc-tool/index.ts",
     "example:give-claude-10": "tsx examples/give-claude-10/index.ts",
-    "check:platform": "node scripts/check-platform.mjs"
+    "check:platform": "node scripts/check-platform.mjs",
+    "count:tests": "node scripts/count-tests.mjs",
+    "coverage": "vitest run --project unit --coverage",
+    "licenses": "node scripts/license-inventory.mjs",
+    "check:install-scripts": "node scripts/check-install-scripts.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
@@ -60,6 +64,8 @@
     "@types/node": "^22.15.0",
     "@typescript-eslint/eslint-plugin": "^8.46.0",
     "@typescript-eslint/parser": "^8.46.0",
+    "@vitest/coverage-v8": "^4.1.10",
+    "@x402/core": "^2.22.0",
     "eslint": "^9.39.0",
     "prettier": "^3.6.2",
     "tsx": "^4.20.0",

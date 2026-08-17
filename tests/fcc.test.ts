@@ -19,6 +19,7 @@ import {
   USDT0,
   basePolicy,
   buildHarness,
+  publicTestDns,
 } from './helpers.js';
 
 const PROXY = 'https://tee-proxy.example.com';
@@ -186,6 +187,7 @@ describe('fcc: a paid extension still passes through payment policy', () => {
       clock: harness.clock,
       logger: silentLogger,
       fetchImpl: fetchImpl as unknown as typeof fetch,
+      resolveDns: publicTestDns,
     });
 
     const adapter = buildAdapter(fetchImpl as unknown as typeof fetch, true, x402);

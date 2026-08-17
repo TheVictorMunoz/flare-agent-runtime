@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     name: verify (node ${{ matrix.node }}, ${{ matrix.os }})
@@ -21,14 +25,16 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
 
-      - run: npm ci
+      # --ignore-scripts so a compromised dependency cannot execute during
+      # install. Nothing in this tree needs a lifecycle script to build.
+      - run: npm ci --ignore-scripts
 
       - name: Format check
         run: npm run format:check
@@ -39,44 +45,132 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Unit and integration tests
-        run: npm test
+      - name: Unit and integration tests, with coverage thresholds
+        run: npm run coverage
+
+      - name: Documented test counts match the suite
+        run: npm run count:tests
 
       - name: Build
         run: npm run build
+
+  security:
+    name: security gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      # The signer boundary. Run as its own job so a failure here is legible as
+      # a security regression rather than one red square among many.
+      - name: Signer-boundary attack suite
+        run: npx vitest run --project unit tests/attack/
+
+      - name: Dependency audit
+        run: npm audit --audit-level=moderate
+
+      - name: License inventory is current and permissive
+        run: |
+          npm run licenses
+          git diff --exit-code LICENSES.md
+
+      - name: No lifecycle scripts in what a consumer installs
+        run: npm run check:install-scripts
+
+  package:
+    name: package installs in a clean consumer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+
+      - name: Pack
+        run: npm pack --pack-destination /tmp
+
+      # Installing the tarball in an empty directory is what catches a missing
+      # `files` entry or an import that only resolves from the repo. Not
+      # `--offline`: the consumer's transitive dependencies are not in the
+      # runner's cache, and this test is about the package being self-contained
+      # in its declarations, not about installing without a network.
+      - name: Install and smoke test the tarball
+        run: |
+          mkdir /tmp/consumer && cd /tmp/consumer
+          npm init -y >/dev/null
+          npm install /tmp/flare-agent-runtime-*.tgz
+          node --input-type=module -e "
+            import { createFlareAgentRuntime, X402Client } from 'flare-agent-runtime';
+            if (typeof createFlareAgentRuntime !== 'function') throw new Error('missing export');
+            if (typeof X402Client !== 'function') throw new Error('missing export');
+            console.log('ESM entry point and named exports resolve');
+          "
+          npx flare-agent --help
 
   examples:
     name: examples run offline
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       # Fully mocked; makes no network calls and spends nothing.
       - name: give-claude-10
         run: npx tsx examples/give-claude-10/index.ts
 
   live-reads:
-    # Read-only against public testnet endpoints. Never spends. Allowed to fail
-    # so that upstream downtime does not block a pull request.
+    # Read-only against public endpoints. Never spends and holds no key. Kept
+    # separate from any job that could sign, so "run the live tests" can never
+    # be widened into "sign and submit" by editing one env block.
     name: live read-only checks
     runs-on: ubuntu-latest
     continue-on-error: true
     if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
-      - name: Coston2 and XRPL testnet reads
+      - name: Coston2, Flare mainnet and XRPL testnet reads
         env:
           LIVE_COSTON2_TESTS: 'true'
           LIVE_XRPL_TESTS: 'true'
+          LIVE_FLARE_MAINNET_READ_TESTS: 'true'
+        run: npm run test:live
+
+  live-execute:
+    # The only job that signs. Testnet only, self-funded from the XRPL faucet,
+    # so it moves worthless value and holds no repository secret. Scheduled and
+    # manual only: it is too slow and too dependent on faucet availability to
+    # gate a pull request, and it must never become a required check that a
+    # faucet outage can block.
+    name: live signed execution (XRPL testnet)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Signed XRPL testnet payments
+        env:
+          LIVE_XRPL_EXECUTE_TESTS: 'true'
         run: npm run test:live

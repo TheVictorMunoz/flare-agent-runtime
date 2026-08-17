@@ -16,11 +16,122 @@ const XRPL_SEED_PATTERN = /\bs[1-9A-HJ-NP-Za-km-z]{27,30}\b/g;
 /** BIP-39 style mnemonics: 12 or 24 lowercase words. */
 const MNEMONIC_PATTERN = /\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/g;
 
+/**
+ * Query parameter names whose *value* is a credential.
+ *
+ * Kept separate from `SECRET_KEY_PATTERN` because the tolerances differ. A bare
+ * `key` or `sig` is far too broad for an object property — it would redact
+ * `idempotencyKey` and `publicKey` — but as a query parameter it is almost
+ * always an API key or a request signature.
+ */
+const SECRET_QUERY_PATTERN =
+  /^(.*[-_])?(api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth|authorization|token|secret|password|passwd|pwd|credential|session|sig|signature|key)([-_].*)?$/i;
+
+/** Any absolute http(s) URL appearing inside free text. */
+const URL_PATTERN = /https?:\/\/[^\s"'<>()\][{}\\|^`]+/gi;
+
+/**
+ * `Authorization: Bearer <token>` and friends, wherever they appear — a header
+ * value, a curl line in an error message, a serialized request record.
+ */
+const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Token|ApiKey)\s+([A-Za-z0-9\-._~+/=]{8,})/gi;
+
+/**
+ * A bare `<name>=<value>` credential in free text, e.g. the tail of a shell
+ * command or a form body that never went through URL parsing.
+ */
+const INLINE_ASSIGNMENT_PATTERN =
+  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|authorization|token|secret|password)\b(\s*[:=]\s*)(["']?)([^\s"'&,;]{4,})\3/gi;
+
+/**
+ * Vendor API tokens that announce themselves with a prefix.
+ *
+ * A generic "long random string" rule cannot be used here: transaction hashes,
+ * addresses, base64 memos and idempotency keys all look the same, and a
+ * redactor that eats those gets switched off. These prefixes are specific
+ * enough to be safe and cover the tokens most likely to be pasted into an agent
+ * prompt or a request body.
+ */
+const VENDOR_TOKEN_PATTERN = new RegExp(
+  [
+    '\\b(?:sk|pk|rk|ak)_(?:live|test|prod)_[A-Za-z0-9]{8,}', // Stripe-style
+    '\\bsk-[A-Za-z0-9-]{16,}', // OpenAI-style
+    '\\bsk-ant-[A-Za-z0-9_-]{16,}', // Anthropic
+    '\\bgh[pousr]_[A-Za-z0-9]{16,}', // GitHub
+    '\\bglpat-[A-Za-z0-9_-]{16,}', // GitLab
+    '\\bxox[baprs]-[A-Za-z0-9-]{10,}', // Slack
+    '\\bAKIA[0-9A-Z]{16}', // AWS access key id
+    '\\bASIA[0-9A-Z]{16}', // AWS temporary access key id
+    '\\bAIza[0-9A-Za-z_-]{35}', // Google API key
+    '\\bey[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}', // JWT
+  ].join('|'),
+  'g',
+);
+
 export const REDACTED = '[redacted]';
+
+/**
+ * Redact credentials carried in a URL.
+ *
+ * Two things go: the userinfo component, which is a password sitting in plain
+ * sight, and any query value whose parameter name names a credential. The
+ * origin and path are preserved because an audit record that cannot say *which
+ * endpoint* was called is not much of an audit record.
+ *
+ * Returns the input unchanged if it does not parse, so a near-URL is still
+ * handled by the pattern passes.
+ */
+function redactUrl(candidate: string): string {
+  // Trailing punctuation usually belongs to the surrounding prose, not the URL.
+  const trailing = /[.,;:!?)\]]+$/.exec(candidate)?.[0] ?? '';
+  const core = trailing ? candidate.slice(0, -trailing.length) : candidate;
+
+  let url: URL;
+  try {
+    url = new URL(core);
+  } catch {
+    return candidate;
+  }
+
+  if (url.username !== '' || url.password !== '') {
+    if (url.username !== '') url.username = REDACTED;
+    if (url.password !== '') url.password = REDACTED;
+  }
+  for (const name of [...url.searchParams.keys()]) {
+    if (SECRET_QUERY_PATTERN.test(name)) url.searchParams.set(name, REDACTED);
+  }
+
+  // The fragment is where OAuth implicit flow and several SSO providers return
+  // the access token, so it is the *most* likely place for a live credential in
+  // a URL, and it was the one place redaction did not look. It is parsed the
+  // same way as the query because it carries the same `a=b&c=d` shape.
+  if (url.hash.length > 1) {
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    let touched = false;
+    for (const name of [...fragment.keys()]) {
+      if (SECRET_QUERY_PATTERN.test(name)) {
+        fragment.set(name, REDACTED);
+        touched = true;
+      }
+    }
+    if (touched) url.hash = `#${fragment.toString()}`;
+  }
+  // `URL` percent-encodes the redaction marker; put it back so the output reads
+  // the same everywhere a reader might look for it.
+  return url.toString().replace(/%5Bredacted%5D/gi, REDACTED) + trailing;
+}
 
 /** Redact secret-shaped substrings from free text. */
 export function redactString(input: string): string {
   return input
+    .replace(URL_PATTERN, redactUrl)
+    .replace(AUTH_SCHEME_PATTERN, (_match, scheme: string) => `${scheme} ${REDACTED}`)
+    .replace(
+      INLINE_ASSIGNMENT_PATTERN,
+      (_match, name: string, separator: string, quote: string) =>
+        `${name}${separator}${quote}${REDACTED}${quote}`,
+    )
+    .replace(VENDOR_TOKEN_PATTERN, REDACTED)
     .replace(HEX32_PATTERN, REDACTED)
     .replace(XRPL_SEED_PATTERN, REDACTED)
     .replace(MNEMONIC_PATTERN, REDACTED);

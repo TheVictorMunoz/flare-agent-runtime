@@ -178,6 +178,24 @@ export const policySchema = z
         /** Require the destination to be a registered Smart Account provider wallet. */
         requireSmartAccountDestination: z.boolean().default(false),
         allowedNetworks: z.array(z.enum(['mainnet', 'testnet', 'devnet'])).default(['testnet']),
+        /**
+         * Ceiling on the `Fee` field of a signed XRPL transaction, in drops.
+         *
+         * The fee is not derivable from the authorized action — the executor
+         * autofills it from ledger load — so it cannot be bound by equality and
+         * is bounded by policy instead, exactly as `gas.maxFeePerGasWei` bounds
+         * the EVM side. A reference transaction costs 10 drops; the default
+         * leaves three orders of magnitude of headroom for load spikes while
+         * keeping the worst case at 0.001 XRP (FLARE-RT-001).
+         */
+        maxFeeDrops: baseUnits.default('1000'),
+        /**
+         * Ceiling on how far ahead of the account's current sequence a signed
+         * `LastLedgerSequence` may sit, in ledgers. A signed blob stays valid
+         * until that ledger closes, so an unbounded value is an unbounded
+         * replay window. ~4s per ledger, so 200 is about 13 minutes.
+         */
+        maxLedgerValidityWindow: z.number().int().positive().default(200),
       })
       .strict()
       .default({
@@ -186,6 +204,8 @@ export const policySchema = z
         blockedDestinations: [],
         requireSmartAccountDestination: false,
         allowedNetworks: ['testnet'],
+        maxFeeDrops: '1000',
+        maxLedgerValidityWindow: 200,
       }),
 
     fcc: z
@@ -229,6 +249,43 @@ export const policySchema = z
       })
       .strict()
       .default({ requireForEvmWrites: true, allowFailureOverride: false }),
+
+    /**
+     * Where the runtime may send an agent-chosen HTTP request.
+     *
+     * The x402 tools take a URL from the agent, so this is the owner's control
+     * over what an injected prompt can reach. The default is HTTPS to public
+     * hosts only: before FLARE-RT-003 the first request went out before any
+     * policy ran, so `x402_fetch` against a cloud metadata endpoint returned
+     * the body.
+     */
+    http: z
+      .object({
+        allowedSchemes: z.array(z.enum(['https:', 'http:'])).default(['https:']),
+        /**
+         * Exact hostnames or `.suffix` patterns. Empty means any public host,
+         * which is the open-web default for a client whose purpose is paying
+         * arbitrary endpoints. Set it to turn this into an allowlist.
+         */
+        allowedHosts: z.array(z.string().min(1)).default([]),
+        /**
+         * Permit loopback, RFC1918, link-local and other internal
+         * destinations. This is the distinct owner-approved mode the audit
+         * asked for: enabling it re-opens the SSRF surface deliberately, for a
+         * local facilitator or a test harness, and should never be on for an
+         * agent exposed to untrusted input.
+         */
+        allowPrivateNetworks: z.boolean().default(false),
+        /** Redirect hops to follow. Every hop is re-checked against this policy. */
+        maxRedirects: z.number().int().min(0).max(10).default(3),
+      })
+      .strict()
+      .default({
+        allowedSchemes: ['https:'],
+        allowedHosts: [],
+        allowPrivateNetworks: false,
+        maxRedirects: 3,
+      }),
   })
   .strict();
 
