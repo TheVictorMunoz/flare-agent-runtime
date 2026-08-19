@@ -9,12 +9,13 @@
  * interactive prompt inside the agent process.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
 import { isFlareNetworkName, type FlareNetworkName } from '../flare/chains.js';
+import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
 
@@ -79,6 +80,17 @@ interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
+/**
+ * Flags that never take a value.
+ *
+ * Without this set the parser was greedy: any flag followed by a non-flag token
+ * swallowed it. `flare-agent --json ftso FLR/USD` therefore set `json` to
+ * `'ftso'` and left the command as `['FLR/USD']`, which exited 1 with nothing on
+ * stdout. `--json` is documented as a global option, so putting it first is the
+ * natural thing to do and it silently did the wrong thing.
+ */
+const BOOLEAN_FLAGS = new Set(['json', 'help']);
+
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const command: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -86,8 +98,23 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token) continue;
+    if (token === '--') {
+      // Everything after a bare `--` is positional.
+      command.push(...argv.slice(index + 1).filter((entry): entry is string => Boolean(entry)));
+      break;
+    }
     if (token.startsWith('--')) {
       const name = token.slice(2);
+      // `--flag=value` is unambiguous, so accept it regardless of the flag kind.
+      const equals = name.indexOf('=');
+      if (equals !== -1) {
+        flags[name.slice(0, equals)] = name.slice(equals + 1);
+        continue;
+      }
+      if (BOOLEAN_FLAGS.has(name)) {
+        flags[name] = true;
+        continue;
+      }
       const next = argv[index + 1];
       if (next && !next.startsWith('--')) {
         flags[name] = next;
@@ -152,17 +179,83 @@ function renderApproval(record: {
   return lines.join('\n');
 }
 
+/**
+ * Commands that only read, and therefore need no owner policy to be meaningful.
+ *
+ * Deliberately an allowlist. A new command is treated as capable of moving value
+ * until someone decides otherwise, so forgetting to classify one fails closed.
+ */
+const READ_ONLY_COMMANDS = new Set([
+  'status',
+  'balances',
+  'ftso',
+  'resolve',
+  'policy',
+  'approvals',
+  'workflows',
+  'audit',
+  'smart-account',
+  'fassets',
+  'proofrails',
+]);
+
+/**
+ * Resolve the policy the CLI should run under.
+ *
+ * `defaultDryRunPolicy` has always documented itself as what the CLI uses when
+ * no policy file is supplied, and the CLI never called it: both call sites
+ * hard-coded `./agent-policy.yaml`, so the first command anyone ran in a fresh
+ * directory failed with ENOENT. For `ftso FLR/USD`, which cannot spend anything,
+ * that is a poor first five minutes.
+ *
+ * The fallback is restricted to read-only commands, and that restriction is the
+ * whole safety argument. It is tempting to treat the dry-run policy as safe for
+ * everything because `contracts.default` is `deny`, and that is wrong: `deny`
+ * there governs contract *calls*, while `spending: { perAsset: {} }` means no
+ * configured limit rather than a zero limit. A native transfer evaluates to
+ * ALLOW under it. So anything that can move value still requires a real policy,
+ * and the previous ENOENT is the correct answer for those commands.
+ *
+ * An explicit `--policy` is always honoured and still errors when the file is
+ * missing. Asking for a specific policy and silently getting a different one
+ * would be worse than failing.
+ */
+function resolvePolicySource(
+  flags: ParsedArgs['flags'],
+  command: string,
+  network: FlareNetworkName,
+  quiet: boolean,
+): PolicySource {
+  const explicit = flagString(flags, 'policy');
+  if (explicit !== undefined) return explicit;
+
+  const defaultPath = './agent-policy.yaml';
+  if (existsSync(defaultPath) || !READ_ONLY_COMMANDS.has(command)) return defaultPath;
+
+  if (!quiet) {
+    process.stderr.write(
+      `No ${defaultPath} found; continuing with a read-only policy because ${command} cannot move value.
+` +
+        `Commands that can spend require a policy file, or --policy <path>.
+`,
+    );
+  }
+  return defaultDryRunPolicy(network);
+}
+
 async function withRuntime<T>(
   flags: ParsedArgs['flags'],
+  command: string,
   fn: (runtime: FlareAgentRuntime) => Promise<T>,
 ): Promise<T> {
   const networkFlag = flagString(flags, 'network') ?? 'coston2';
   if (!isFlareNetworkName(networkFlag)) {
     throw new Error(`Unknown network ${networkFlag}`);
   }
+  const network = networkFlag as FlareNetworkName;
   const runtime = await createFlareAgentRuntime({
-    network: networkFlag as FlareNetworkName,
-    policy: flagString(flags, 'policy') ?? './agent-policy.yaml',
+    network,
+    policy: resolvePolicySource(flags, command, network, Boolean(flags['json'])),
     store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
     logLevel: flags['json'] ? 'silent' : 'warn',
   });
@@ -186,11 +279,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   try {
     switch (head) {
       case 'status':
-        print(await withRuntime(flags, (runtime) => runtime.status()), true);
+        print(await withRuntime(flags, head, (runtime) => runtime.status()), true);
         return 0;
 
       case 'balances': {
-        const result = await withRuntime(flags, async (runtime) => {
+        const result = await withRuntime(flags, head, async (runtime) => {
           const address =
             (rest[0] as Address | undefined) ?? ((await runtime.wallet.evmAddress()) as Address);
           if (!address) throw new Error('No address given and no EVM signer configured');
@@ -212,7 +305,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'ftso': {
         const feed = rest[0];
         if (!feed) throw new Error('Usage: flare-agent ftso <feed>, e.g. FLR/USD');
-        print(await withRuntime(flags, (runtime) => runtime.flare.ftso.getFeed(feed)), true);
+        print(await withRuntime(flags, head, (runtime) => runtime.flare.ftso.getFeed(feed)), true);
         return 0;
       }
 
@@ -220,7 +313,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const name = rest[0];
         if (!name) throw new Error('Usage: flare-agent resolve <registry name>');
         print(
-          await withRuntime(flags, async (runtime) => ({
+          await withRuntime(flags, head, async (runtime) => ({
             name,
             address: await runtime.flare.registry.address(name),
           })),
@@ -231,7 +324,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'policy': {
         if (rest[0] !== 'show') throw new Error('Usage: flare-agent policy show');
-        print(await withRuntime(flags, async (runtime) => runtime.effectiveLimits()), true);
+        print(await withRuntime(flags, head, async (runtime) => runtime.effectiveLimits()), true);
         return 0;
       }
 
@@ -241,7 +334,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const file = flagString(flags, 'file');
         if (!file) throw new Error(`Usage: flare-agent ${head} --file <action.json>`);
         const action = readJsonFile(file) as Parameters<FlareAgentRuntime['prepare']>[0];
-        const result = await withRuntime(flags, async (runtime) => {
+        const result = await withRuntime(flags, head, async (runtime) => {
           if (head === 'simulate') return runtime.simulate(action);
           if (head === 'evaluate') return runtime.evaluate(action);
           return runtime.execute(action, {
@@ -259,7 +352,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'approvals': {
         const [sub, id] = rest;
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'list' || sub === undefined) {
             const status = flagString(flags, 'status') as
               'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | undefined;
@@ -312,7 +405,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'x402': {
         const [sub, url] = rest;
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'payments') {
             print(await runtime.x402.listPayments(50), true);
             return 0;
@@ -355,7 +448,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'proofrails': {
         const [sub, id] = rest;
         if (!sub || !id) throw new Error('Usage: flare-agent proofrails receipt|wait|verify <id>');
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'verify') {
             print(await runtime.verifyEvidence(id), true);
             return 0;
@@ -378,7 +471,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         if (!sub || !xrplAccount) {
           throw new Error('Usage: flare-agent smart-account lookup|prepare <xrpl-address>');
         }
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'lookup') {
             print(await runtime.smartAccounts.lookup(xrplAccount), true);
             return 0;
@@ -406,7 +499,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'fassets': {
         const [sub] = rest;
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'status' || sub === undefined) {
             print(
               {
@@ -446,7 +539,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'workflows': {
         const [sub, id] = rest;
-        return withRuntime(flags, async (runtime) => {
+        return withRuntime(flags, head, async (runtime) => {
           if (sub === 'show') {
             if (!id) throw new Error('Usage: flare-agent workflows show <id>');
             print(await runtime.workflows.get(id), true);
@@ -461,16 +554,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'audit': {
         const limit = Number.parseInt(flagString(flags, 'limit') ?? '20', 10);
-        print(await withRuntime(flags, (runtime) => runtime.audit.list(limit)), true);
+        print(await withRuntime(flags, head, (runtime) => runtime.audit.list(limit)), true);
         return 0;
       }
 
       case 'mcp': {
         const networkFlag = flagString(flags, 'network') ?? 'coston2';
         if (!isFlareNetworkName(networkFlag)) throw new Error(`Unknown network ${networkFlag}`);
+        const mcpNetwork = networkFlag as FlareNetworkName;
         const runtime = await createFlareAgentRuntime({
-          network: networkFlag as FlareNetworkName,
-          policy: flagString(flags, 'policy') ?? './agent-policy.yaml',
+          network: mcpNetwork,
+          policy: resolvePolicySource(flags, 'mcp', mcpNetwork, false),
           store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
           // stdout is the MCP transport; logs must not touch it.
           logLevel: 'warn',

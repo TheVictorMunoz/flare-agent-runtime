@@ -9,13 +9,54 @@ authorization grant the wallet minted itself, after policy evaluation, approval
 and an atomic spend reservation. There is no supported route to a signer that
 skips it.
 
+## Install
+
+```bash
+npm install flare-agent-runtime
+```
+
+Node 22.5 or newer. ESM only, so use `import`. See [Compatibility](#compatibility).
+
+Your first call needs no key, no config file and spends nothing:
+
+```js
+// first.mjs
+import { createFlareAgentRuntime } from 'flare-agent-runtime';
+
+const runtime = await createFlareAgentRuntime({
+  network: 'coston2',
+  policy: { agent: { name: 'demo' }, networks: ['coston2'] },
+});
+
+const feed = await runtime.flare.ftso.getFeed('FLR/USD');
+console.log('FLR/USD =', feed.price);
+```
+
+```bash
+node first.mjs
+# FLR/USD = 0.00621336
+```
+
+That is a live FTSO v2 read from Coston2. No signer is configured, so nothing in
+this snippet can move value even if you asked it to.
+
+On first use the runtime creates `.flare-agent/runtime.db` in the working
+directory for the spend ledger. Add `.flare-agent/` to your `.gitignore`. Point
+it elsewhere with `store: { kind: 'sqlite', path: 'data/agent.db' }`, or use
+`store: { kind: 'memory' }` if you do not want it on disk, accepting that
+cumulative spending limits then last only for the process.
+
+Next: [give it a policy](#configure-policy), then [a signer](#configure-a-signer).
+
+---
+
 ## Status
 
 **v0.1 — verified on both testnets and on Flare mainnet. Not third-party audited.**
 
 | | |
 |---|---|
-| Automated tests | **427** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
+| Automated tests | **441** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
 | Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
@@ -108,20 +149,21 @@ this project provides the missing **action layer**.
 
 ## Contents
 
-1. [What it is](#what-it-is)
-2. [Five-minute quickstart](#five-minute-quickstart)
-3. [Configure policy](#configure-policy)
-4. [Configure a signer](#configure-a-signer)
-5. [Connect Claude Code or Cursor over MCP](#connect-claude-code-or-cursor-over-mcp)
-6. [Execute a Coston2 action](#execute-a-coston2-action)
-7. [Use x402](#use-x402)
-8. [Enable ProofRails](#enable-proofrails)
-9. [Prepare an XRP / Smart Account action](#prepare-an-xrp--smart-account-action)
-10. [Use an FCC capability](#use-an-fcc-capability)
-11. [Security model](#security-model)
-12. [Live and mainnet warnings](#live-and-mainnet-warnings)
-13. [Testing](#testing)
-14. [Current limitations](#current-limitations)
+1. [Install](#install)
+2. [What it is](#what-it-is)
+3. [Five-minute quickstart](#five-minute-quickstart)
+4. [Configure policy](#configure-policy)
+5. [Configure a signer](#configure-a-signer)
+6. [Connect Claude Code or Cursor over MCP](#connect-claude-code-or-cursor-over-mcp)
+7. [Execute a Coston2 action](#execute-a-coston2-action)
+8. [Use x402](#use-x402)
+9. [Enable ProofRails](#enable-proofrails)
+10. [Prepare an XRP / Smart Account action](#prepare-an-xrp--smart-account-action)
+11. [Use an FCC capability](#use-an-fcc-capability)
+12. [Security model](#security-model)
+13. [Live and mainnet warnings](#live-and-mainnet-warnings)
+14. [Testing](#testing)
+15. [Current limitations](#current-limitations)
 
 ---
 
@@ -170,13 +212,30 @@ The gap between column one and column two is the point of
 
 ## Five-minute quickstart
 
-Safe and local. Nothing is spent.
+You have already done the consumer half in [Install](#install). This is the rest
+of it, still local and still spending nothing.
+
+Read live Coston2 state from the CLI, which ships with the package:
 
 ```bash
-git clone <this repo> && cd flare-agent-runtime
+npx flare-agent status
+npx flare-agent ftso FLR/USD
+npx flare-agent resolve AssetManagerFXRP
+npx flare-agent fassets status
+npx flare-agent smart-account lookup rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh
+```
+
+All read-only. None of them can spend, and none needs a key.
+
+### Working on the runtime itself
+
+Only needed if you intend to change it:
+
+```bash
+git clone https://github.com/TheVictorMunoz/flare-agent-runtime.git
+cd flare-agent-runtime
 npm install
-npm run build
-npm test                       # unit + integration, no network, no funds
+npm run verify        # format, lint, typecheck, tests with coverage, build
 ```
 
 Then run the canonical demo:
@@ -186,19 +245,9 @@ npm run example:give-claude-10
 ```
 
 It shows an owner grant, an agent working inside it, and the agent being refused
-three different ways — a per-transaction cap, a disallowed method on an allowed
+three different ways: a per-transaction cap, a disallowed method on an allowed
 contract, and an amount that needs a human. It uses an in-process fake server and
 a throwaway key, so it cannot spend anything.
-
-Read-only against live Coston2:
-
-```bash
-npm run cli -- status
-npm run cli -- ftso FLR/USD
-npm run cli -- resolve AssetManagerFXRP
-npm run cli -- fassets status
-npm run cli -- smart-account lookup rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh
-```
 
 ---
 
