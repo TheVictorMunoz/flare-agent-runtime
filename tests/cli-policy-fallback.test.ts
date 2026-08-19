@@ -50,8 +50,19 @@ function run(args: string[], cwd = dir): { code: number; stdout: string; stderr:
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'flare-cli-'));
-  // The built CLI is required; `npm run verify` builds before tests would need it.
-  expect(existsSync(CLI)).toBe(true);
+
+  // `bin/flare-agent.mjs` imports from `dist/`, so this suite needs a build.
+  // Without an explicit check the failure is a Node ESM resolution stack trace
+  // repeated fourteen times, which is what CI produced when `verify` still ran
+  // tests before the build. `verify` now builds first; this makes a bare
+  // `npm test` on a clean checkout say why rather than making someone read a
+  // module-resolution error.
+  const built = join(process.cwd(), 'dist', 'cli', 'index.js');
+  if (!existsSync(CLI) || !existsSync(built)) {
+    throw new Error(
+      `This suite drives the built CLI and ${built} is missing. Run \`npm run build\` first, or \`npm run verify\`, which builds before testing.`,
+    );
+  }
 });
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });

@@ -39,7 +39,7 @@
     "test": "npm run check:platform && vitest run --project unit",
     "test:watch": "vitest --project unit",
     "test:live": "vitest run --project live",
-    "verify": "npm run check:platform && npm run format:check && npm run lint && npm run typecheck && npm run coverage && npm run count:tests && npm run build",
+    "verify": "npm run check:platform && npm run format:check && npm run lint && npm run typecheck && npm run build && npm run coverage && npm run count:tests",
     "mcp": "node --no-warnings bin/flare-agent-mcp.mjs",
     "cli": "node --no-warnings bin/flare-agent.mjs",
     "example:basic": "tsx examples/basic-agent/index.ts",

@@ -45,14 +45,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # Before the tests, not after: tests/cli-policy-fallback.test.ts drives the
+      # real `bin/flare-agent.mjs`, which imports from `dist/`. Running the suite
+      # first passed locally only because a previous build had left dist in
+      # place, and failed in CI on a clean checkout.
+      - name: Build
+        run: npm run build
+
       - name: Unit and integration tests, with coverage thresholds
         run: npm run coverage
 
       - name: Documented test counts match the suite
         run: npm run count:tests
-
-      - name: Build
-        run: npm run build
 
   security:
     name: security gates
@@ -64,6 +68,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: npm run build
 
       # The signer boundary. Run as its own job so a failure here is legible as
       # a security regression rather than one red square among many.
