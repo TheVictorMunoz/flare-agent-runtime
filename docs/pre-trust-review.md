@@ -261,3 +261,8 @@ One bypass of exactly that kind was already found and fixed. Assume there are
 more.
 
 `docs/b3-adversarial-review-prompt.md` is a self-contained brief for that work.
+
+For everything else on this page that is open and not blocked on a third party,
+`docs/battle-test.md` turns it into nine ordered, runnable tasks with pass
+criteria. B4 and B5 above are T1 and T2 there. That brief is the gate before
+this repository goes public.

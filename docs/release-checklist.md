@@ -69,7 +69,14 @@ commit. Rows marked "live" need network and are opt-in.
 
 ## Outstanding before publishing
 
-Three items, none of which code can close:
+**First, the battle test.** Before any of the three items below, the runtime has
+to survive sustained adversarial and live use that the author never ran:
+cross-process concurrency, policy fuzzing, fault injection on settlement and
+broadcast, a soak, and a fourth pass at the signer boundary.
+`docs/battle-test.md` is the self-contained brief for that work, written to be
+handed to an independent agent. Its go/no-go list gates everything here.
+
+Then three items, none of which code can close:
 
 1. **Repository must be public.** npm provenance is only attestable from a
    public repository's Actions, and branch protection needs it on the free plan.
