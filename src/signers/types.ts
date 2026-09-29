@@ -82,13 +82,21 @@ export interface XrplSigner {
  * Extension point for Protocol Managed Wallets and other custody systems that
  * sign for external chains through Flare contracts.
  *
- * Nothing in the runtime depends on this being implemented. It exists so a PMW
- * adapter can be added later as another signer without redesigning the policy
- * path. See `docs/fcc.md` for what is and is not available upstream today.
+ * Nothing in the runtime depends on this being implemented, and no adapter
+ * ships. It exists so a PMW adapter can be added later as another signer
+ * without redesigning the policy path.
+ *
+ * `chain` was narrowed to `'xrpl'` on 2026-09-29. It previously also offered
+ * `'btc'` and `'doge'`, which was an overclaim: the PMW contract reports only
+ * `XRP` and `EVM` key types, PMW documentation names XRPL and BTC but BTC is
+ * not supported on chain, and DOGE appears in neither. Widen this only against
+ * a key type the deployed contract actually reports.
+ *
+ * PMW rides on FCC, which is paused. See `src/experimental.ts`.
  */
 export interface ExternalChainSigner {
   readonly kind: string;
-  readonly chain: 'xrpl' | 'btc' | 'doge';
+  readonly chain: 'xrpl';
   getAddress(): Promise<string>;
   /** Submit a signing request and return a handle to poll. */
   requestSignature(payload: {

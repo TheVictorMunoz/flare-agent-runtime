@@ -1,7 +1,7 @@
 # Flare Agent Runtime
 
 Give an AI agent a wallet, give it a policy, register its tools, and let it
-operate — across Flare, XRP, paid internet services and confidential compute.
+operate across Flare, XRP and paid internet services.
 
 The policy is enforced by deterministic code outside the model. **The LLM is not
 the security boundary**: signers live behind a wallet gate that requires an
@@ -87,8 +87,8 @@ useful, and not the same as the feature working end to end.
 | **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding is fixture-tested | Hash-committed executor acceptance has never been observed |
 | **FAssets** | Prepare-only | Coston2 settings and agent discovery | No reserve, mint or redeem has been executed. Direct minting is not end to end |
 | **FDC** | Registry-aware only | Contract resolution | No attestation request, proof generation or verification. Obtaining the attestation is an external round trip you must perform |
-| **FCC / TEE** | Generic adapter, mock-tested | Nothing | No named TEE endpoint has been contacted and no attestation is validated. Treat it as an untested proxy shape |
-| **Protocol Managed Wallets** | Interface only | Nothing | `ExternalChainSigner` is an extension point. No adapter ships and none is faked |
+| **FCC / TEE** | **Paused 2026-09-29** | `GET /info` confirmed against two live Coston2 proxies; `POST /invoke` confirmed absent | Moved out of the supported surface to `flare-agent-runtime/experimental`, and its three MCP tools were removed. Not a supported integration |
+| **Protocol Managed Wallets** | **Paused 2026-09-29** | Nothing | Rides on FCC. `ExternalChainSigner` remains as an extension point, narrowed to `'xrpl'`. No adapter ships and none is faked |
 | **ProofRails** | Integrated, unverified | Nothing end to end | No genuine receipt or evidence bundle has been verified by this runtime |
 
 ## Compatibility
@@ -125,19 +125,18 @@ Tool Registry                   Agent Wallet
                     |
              Execution Layer
                     |
-  +---------+-------+-------+-----------+
-  |         |       |       |           |
-Flare     x402    FCC   FAssets   Smart Accounts
-  |         |       |       |           |
-FTSO/FDC ProofRails |     FXRP        XRPL
-  |                 |
- DeFi              TEE
-
-Future-compatible: PMW -> XRPL / BTC / DOGE external signing
+  +---------+-------+-----------+
+  |         |       |           |
+Flare     x402   FAssets   Smart Accounts
+  |         |       |           |
+FTSO/FDC ProofRails FXRP       XRPL
+  |
+ DeFi
 
 Solid legs are FTSO, x402, EVM and XRPL signing. FDC is registry-aware
-only, FAssets and Smart Accounts are prepare-only, FCC is a generic
-mock-tested adapter, and PMW is an interface. See "Integration status".
+only, and FAssets and Smart Accounts are prepare-only. FCC and PMW were
+paused on 2026-09-29 and are no longer part of this picture.
+See "Integration status".
 ```
 
 This is a runtime and SDK, not an example agent, and not another LLM framework.
@@ -159,7 +158,7 @@ this project provides the missing **action layer**.
 8. [Use x402](#use-x402)
 9. [Enable ProofRails](#enable-proofrails)
 10. [Prepare an XRP / Smart Account action](#prepare-an-xrp--smart-account-action)
-11. [Use an FCC capability](#use-an-fcc-capability)
+11. [Use an FCC capability (paused)](#use-an-fcc-capability-paused)
 12. [Security model](#security-model)
 13. [Live and mainnet warnings](#live-and-mainnet-warnings)
 14. [Testing](#testing)
@@ -576,10 +575,24 @@ claim to. See [`docs/xrp-smart-accounts.md`](docs/xrp-smart-accounts.md).
 
 ---
 
-## Use an FCC capability
+## Use an FCC capability (paused)
 
-FCC is not rebuilt here. A generic adapter talks to a TEE extension proxy, and any
-extension can be registered as a runtime tool without touching the core:
+**FCC was paused on 2026-09-29 and is not a supported integration.** It is
+upstream-unstable: not deployed on Flare mainnet, contract source not public, no
+audit published, and its specification roughly two months behind the
+implementation. A live probe of two Flare-run Coston2 proxies also showed the
+adapter's assumed invoke route does not exist, so its route table is known wrong.
+
+The adapter still compiles and is still tested against a fake. It moved to a
+subpath that carries no compatibility promise, and its three MCP tools were
+removed, so an agent can no longer reach it:
+
+```ts
+import { FccAdapter, createFccTool } from 'flare-agent-runtime/experimental';
+```
+
+`runtime.registerFccExtension` and `runtime.fcc()` still exist for that path.
+Everything below describes the paused shape and is kept for whoever restarts it.
 
 ```ts
 runtime.registerFccExtension({
@@ -679,7 +692,7 @@ npm run example:basic             # live Coston2 reads, dry run
 npm run example:give-claude-10    # the canonical demo, fully mocked
 npm run example:x402              # x402 + ProofRails, mocked; LIVE=1 for mainnet
 npm run example:xrp               # live Coston2 + XRPL testnet, prepare-only
-npm run example:fcc               # FCC tool registration, mocked proxy
+npm run example:fcc               # FCC tool registration, mocked proxy (paused integration)
 ```
 
 ---
@@ -688,10 +701,16 @@ npm run example:fcc               # FCC tool registration, mocked proxy
 
 Real ones only.
 
-- **Protocol Managed Wallets are not integrated.** PMW is documented as part of
-  FCC but is not currently available as a stable public integration. The
-  `ExternalChainSigner` interface exists as the extension point; no adapter is
-  shipped, and none is faked. See [`docs/fcc.md`](docs/fcc.md).
+- **FCC and PMW are paused, not supported.** Paused 2026-09-29 because FCC is
+  still moving upstream: no Flare mainnet deployment, contract source not
+  public, no published audit, specification behind the implementation. A live
+  probe of two Flare-run Coston2 proxies also found the adapter's assumed
+  invoke route absent, so its route table is known wrong. The adapter moved to
+  `flare-agent-runtime/experimental`, which carries no compatibility promise,
+  and its three MCP tools were removed. PMW rides on FCC; `ExternalChainSigner`
+  remains as an extension point, narrowed from `'xrpl' | 'btc' | 'doge'` to
+  `'xrpl'` because the PMW contract reports only `XRP` and `EVM` key types.
+  See [`docs/fcc.md`](docs/fcc.md).
 - **The Turnkey adapter is not live-tested.** No Turnkey credentials were
   available. It targets the current supported SDK mechanism, and its
   configuration and missing-package failure modes are covered by tests.

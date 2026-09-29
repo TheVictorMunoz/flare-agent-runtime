@@ -8,6 +8,33 @@ defaults** heading is used whenever an upgrade changes what an agent is allowed
 to do without the owner editing their policy. Read those entries before
 upgrading; nothing else in a release can widen your agent's authority.
 
+## [Unreleased]
+
+### Changed
+
+- **FCC and PMW are paused and are no longer supported integrations.** The FCC
+  adapter moved from the package root to `flare-agent-runtime/experimental`,
+  which carries no compatibility promise. Its three MCP tools
+  (`fcc_get_extension_info`, `fcc_invoke`, `fcc_wait_for_result`) were removed,
+  so an agent can no longer reach it. `runtime.registerFccExtension` and
+  `runtime.fcc()` are unchanged for direct callers. The exposed MCP tool count
+  goes from 34 to 31.
+
+  FCC is still moving upstream: no Flare mainnet deployment, contract source not
+  public, no published audit, specification behind the implementation, cosigner
+  gate inert on both testnets. A live probe of two Flare-run Coston2 proxies also
+  found the adapter's assumed `POST /invoke` route absent (404 on both); the real
+  invocation route is `POST /direct`. Its route table was a guess and the guess
+  was wrong, which is the argument for pausing rather than shipping it.
+
+### Security defaults
+
+- `ExternalChainSigner.chain` narrowed from `'xrpl' | 'btc' | 'doge'` to
+  `'xrpl'`. This does not widen any authority; it removes an overclaim. The PMW
+  contract reports only `XRP` and `EVM` key types, PMW documentation names XRPL
+  and BTC with BTC unsupported on chain, and DOGE appeared in neither. No
+  adapter ships, so nothing implements this interface today.
+
 ## [0.1.0] - 2026-08-16
 
 First published release.

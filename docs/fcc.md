@@ -1,5 +1,24 @@
 # Flare Confidential Compute
 
+> **PAUSED 2026-09-29.** FCC and PMW are no longer supported integrations of
+> this runtime. The adapter moved to `flare-agent-runtime/experimental`, which
+> carries no compatibility promise, and its three MCP tools were removed.
+>
+> Why: FCC is still moving upstream. It is not deployed on Flare mainnet
+> (activation is the constant `FCC_FAR_FUTURE_REWARD_EPOCH`), contract source is
+> not public, no audit is published, `flare-specs` is pre-audit and roughly two
+> months behind the implementation, and the cosigner gate is inert on both
+> testnets. A live probe on 2026-09-29 of `tee-proxy-coston2-1.flare.rocks` and
+> `tee-proxy-coston2-transfers.flare.rocks` found the adapter's assumed
+> `GET /info` correct and its assumed `POST /invoke` absent on both; the
+> invocation route is `POST /direct`, which answers 401 without credentials.
+>
+> Everything below describes the paused shape. `DEFAULT_ROUTES` is deliberately
+> left wrong, as evidence of what a guessed route table costs. Restarting this
+> work starts with correcting it. See the I3 entry in `pre-trust-review.md`.
+
+
+
 ## What this is and is not
 
 FCC is **not** rebuilt here. This runtime provides a generic adapter so an agent

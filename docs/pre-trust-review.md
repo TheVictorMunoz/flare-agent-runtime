@@ -283,7 +283,7 @@ For balance, this is genuinely exercised against real infrastructure, dated
 | **x402 on Flare mainnet** | **Real USD₮0 payment settled through the ProofRails facilitator; challenge validated before signing** |
 | **x402 never pays twice** | **Duplicate request refused with the payer's on-chain balance unchanged** |
 | Approval round trip | Propose, approve via CLI, redeem, tamper rejected, replay rejected, against the durable store |
-| MCP server | 34 tools over stdio, live FTSO read, no forbidden tools exposed |
+| MCP server | 31 tools over stdio (34 at the time of that run; the 3 FCC tools were removed 2026-09-29), live FTSO read, no forbidden tools exposed |
 
 All three value-moving paths — XRPL, EVM and x402 — have now been demonstrated
 end to end with externally observable results. The evidence layer has not: no

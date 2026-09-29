@@ -569,65 +569,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }),
   );
 
-  // -------------------------------------------------------------------- fcc ---
-
-  server.registerTool(
-    'fcc_get_extension_info',
-    {
-      title: 'FCC extension info',
-      description: 'Metadata reported by a registered Flare Confidential Compute extension proxy.',
-      inputSchema: { extension: z.string().min(1) },
-    },
-    async ({ extension }) =>
-      guard(async () => {
-        const adapter = runtime.fcc(extension);
-        if (!adapter) throw new Error(`No FCC extension named ${extension} is registered`);
-        return adapter.getExtensionInfo();
-      }),
-  );
-
-  server.registerTool(
-    'fcc_invoke',
-    {
-      title: 'Invoke an FCC extension',
-      description:
-        'Submit a request to a Flare Confidential Compute extension and return a handle to poll. When the extension is payment-gated the payment runs through the same policy path as any other payment.',
-      inputSchema: {
-        extension: z.string().min(1),
-        method: z.string().min(1),
-        payload: z.unknown(),
-        taskId: z.string().optional(),
-      },
-    },
-    async ({ extension, method, payload, taskId }) =>
-      guard(async () => {
-        const adapter = runtime.fcc(extension);
-        if (!adapter) throw new Error(`No FCC extension named ${extension} is registered`);
-        return adapter.invoke(method, payload, {
-          context: { ...(taskId ? { taskId } : {}) },
-        });
-      }),
-  );
-
-  server.registerTool(
-    'fcc_wait_for_result',
-    {
-      title: 'Wait for an FCC result',
-      description:
-        'Poll a submitted FCC request until it completes or fails. A polling timeout is reported as "wait" and is not a reason to re-invoke.',
-      inputSchema: {
-        extension: z.string().min(1),
-        requestId: z.string().min(1),
-        timeoutMs: z.number().int().min(1000).max(600_000).optional(),
-      },
-    },
-    async ({ extension, requestId, timeoutMs }) =>
-      guard(async () => {
-        const adapter = runtime.fcc(extension);
-        if (!adapter) throw new Error(`No FCC extension named ${extension} is registered`);
-        return adapter.waitForResult(requestId, timeoutMs ? { timeoutMs } : {});
-      }),
-  );
+  // FCC tools (fcc_get_extension_info, fcc_invoke, fcc_wait_for_result) were
+  // removed on 2026-09-29 when FCC was paused. The adapter still exists under
+  // `flare-agent-runtime/experimental` and can be driven directly; it is no
+  // longer exposed to an agent, because its route table is known to be wrong
+  // against the live Coston2 proxies. See `src/experimental.ts`.
 
   // ------------------------------------------------------------------ tools ---
 

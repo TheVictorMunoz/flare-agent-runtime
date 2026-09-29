@@ -151,13 +151,10 @@ export type { SmartAccountState, PackedUserOperation, MemoOpcode } from './smart
 export { FAssets, ASSET_MANAGER_ABI } from './fassets/index.js';
 export type { FAssetSettings, AvailableAgent, CollateralReservationInfo } from './fassets/index.js';
 
-export { FccAdapter, createFccTool } from './fcc/adapter.js';
-export type {
-  FccAdapterOptions,
-  FccExtensionInfo,
-  FccInvocation,
-  FccResult,
-} from './fcc/adapter.js';
+// FCC is paused and no longer part of the supported surface. It moved to
+// `flare-agent-runtime/experimental` on 2026-09-29. See `src/experimental.ts`
+// for why, and the I3 entry in `docs/pre-trust-review.md` for the live probe
+// that showed its route table was guessed wrong.
 
 export { ToolRegistry, movesValueByRisk } from './tools/registry.js';
 export type { RegisteredTool, ToolContext } from './tools/registry.js';
