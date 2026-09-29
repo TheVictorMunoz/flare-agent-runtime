@@ -6,14 +6,23 @@
  * must make, and prepare a redemption. Each step is a normalized action that
  * goes through the same policy engine as anything else.
  *
+ * The three minting steps a minter performs are all here:
+ * `prepareReserveCollateral` (reserve on Flare), `prepareMintingPayment`
+ * (pay the agent on XRPL), and then nothing, because the agent's executor
+ * submits the FDC proof and calls `executeMinting` itself.
+ *
  * What this SDK does not do, and does not claim to do: act as the FAssets agent,
  * act as the executor that calls `executeDirectMinting`, or produce FDC proofs.
  * Those are separate infrastructure roles. `prepareExecuteMinting` builds the
- * call but needs a payment proof obtained from FDC.
+ * self-execution call for the case where no executor completes the mint, and
+ * that call alone needs a payment proof obtained from FDC.
+ *
+ * No mint has been completed end to end against a live network. See the I2
+ * entry in `docs/pre-trust-review.md`.
  */
 
 import { encodeFunctionData, toFunctionSelector, type PublicClient } from 'viem';
-import type { FAssetAction } from '../actions/types.js';
+import type { FAssetAction, XrplPaymentAction } from '../actions/types.js';
 import { NotFoundError, UnsupportedActionError } from '../core/errors.js';
 import type { Address, Hex } from '../core/types.js';
 import { chainIdFor, type FlareNetworkName } from '../flare/chains.js';
@@ -44,6 +53,59 @@ export interface AvailableAgent {
   /** Lots this agent can still back. */
   freeCollateralLots: string;
   status: number;
+}
+
+/**
+ * `CollateralReservationInfo.status` for a reservation that is still payable.
+ * The other values (successful, defaulted, expired) all mean the payment window
+ * is over, so paying then only loses the XRP.
+ */
+const CR_STATUS_ACTIVE = 0;
+
+/** XRPL drops carry 6 decimals. */
+const XRPL_DROP_DECIMALS = 6;
+
+/**
+ * Convert FAsset base units to XRPL drops.
+ *
+ * For FXRP these are both 6 decimals and the conversion is the identity, which
+ * is why it is easy to skip. It is written out so a deployment with different
+ * minting decimals converts rather than silently paying the wrong amount, and
+ * so a conversion that cannot be exact fails instead of truncating.
+ */
+function ubaToDrops(uba: bigint, assetMintingDecimals: number): bigint {
+  if (assetMintingDecimals === XRPL_DROP_DECIMALS) return uba;
+  if (assetMintingDecimals < XRPL_DROP_DECIMALS) {
+    return uba * 10n ** BigInt(XRPL_DROP_DECIMALS - assetMintingDecimals);
+  }
+  const divisor = 10n ** BigInt(assetMintingDecimals - XRPL_DROP_DECIMALS);
+  if (uba % divisor !== 0n) {
+    throw new UnsupportedActionError(
+      `minting amount ${uba} base units cannot be expressed exactly in XRPL drops ` +
+        `at ${assetMintingDecimals} minting decimals`,
+    );
+  }
+  return uba / divisor;
+}
+
+/** The XRPL network that pairs with a given Flare network. */
+function xrplNetworkFor(network: FlareNetworkName): 'mainnet' | 'testnet' | 'devnet' {
+  return network === 'flare' || network === 'songbird' ? 'mainnet' : 'testnet';
+}
+
+/** Reservation context carried on a minting payment, for callers and audit. */
+export interface FAssetsMintingPaymentContext {
+  collateralReservationId: string;
+  agentVault: Address;
+  valueUBA: string;
+  mintingFeeUBA: string;
+  paymentReference: Hex;
+  /** The payment must be included at or before this underlying block. */
+  lastUnderlyingBlock: string;
+  /** And at or before this underlying timestamp. */
+  lastUnderlyingTimestamp: string;
+  /** Zero address when no executor was nominated at reservation time. */
+  executor: Address;
 }
 
 export interface CollateralReservationInfo {
@@ -331,10 +393,90 @@ export class FAssets {
   }
 
   /**
-   * Step 3 of minting: prove the XRPL payment and mint FXRP.
+   * Step 2 of minting: the XRPL payment that pays a live reservation.
    *
-   * `payment` is an FDC `Payment` attestation response. Obtaining it is an FDC
-   * round-trip that this runtime does not perform on the caller's behalf.
+   * This is the step that turns a reservation into a mint. The agent's executor
+   * watches for this payment, obtains the FDC proof and calls `executeMinting`
+   * itself, so a minter completing the ordinary flow never needs an FDC proof
+   * and never needs `prepareExecuteMinting`.
+   *
+   * Three details are load-bearing and each is taken from the deployed system
+   * rather than assumed:
+   *
+   * - **Amount** is `valueUBA + mintingFeeUBA`, the lot value plus the agent's
+   *   fee. Paying only `valueUBA` leaves the reservation unpaid.
+   * - **Memo** carries `paymentReference` as bare hex with no `0x` prefix, with
+   *   `MemoType` `text/plain`. Without a matching reference the agent cannot
+   *   attribute the payment and the reservation expires with the fee lost.
+   * - **Deadline**: the payment must be included before both
+   *   `lastUnderlyingBlock` and `lastUnderlyingTimestamp`. Those are returned on
+   *   the action so a caller can refuse to sign a payment that cannot land in
+   *   time.
+   *
+   * Throws if the reservation is not still active, so a caller cannot pay a
+   * reservation that already succeeded, defaulted or expired.
+   */
+  async prepareMintingPayment(options: {
+    collateralReservationId: bigint;
+    /** The minter's own XRPL account, which funds the payment. */
+    account: string;
+    xrplNetwork?: 'mainnet' | 'testnet' | 'devnet';
+    taskId?: string;
+    idempotencyKey?: string;
+  }): Promise<XrplPaymentAction & { fassetsMinting: FAssetsMintingPaymentContext }> {
+    const info = await this.collateralReservationInfo(options.collateralReservationId);
+
+    if (info.status !== CR_STATUS_ACTIVE) {
+      throw new UnsupportedActionError(
+        `collateral reservation ${info.collateralReservationId} is not active (status ${info.status}); ` +
+          'only an active reservation can be paid',
+      );
+    }
+
+    const settings = await this.getSettings();
+    const amountDrops = ubaToDrops(
+      BigInt(info.valueUBA) + BigInt(info.mintingFeeUBA),
+      settings.assetMintingDecimals,
+    );
+
+    const paymentReferenceHex = info.paymentReference.replace(/^0x/i, '').toUpperCase();
+    if (!/^[0-9A-F]+$/.test(paymentReferenceHex)) {
+      throw new UnsupportedActionError(
+        `payment reference for reservation ${info.collateralReservationId} is not hex`,
+      );
+    }
+
+    return {
+      type: 'xrpl_payment',
+      domain: 'xrpl',
+      xrplNetwork: options.xrplNetwork ?? xrplNetworkFor(this.network),
+      account: options.account,
+      destination: info.paymentAddress,
+      amountDrops: amountDrops.toString(),
+      memos: [{ type: 'text/plain', data: paymentReferenceHex }],
+      fassetsMinting: {
+        collateralReservationId: info.collateralReservationId,
+        agentVault: info.agentVault,
+        valueUBA: info.valueUBA,
+        mintingFeeUBA: info.mintingFeeUBA,
+        paymentReference: info.paymentReference,
+        lastUnderlyingBlock: info.lastUnderlyingBlock,
+        lastUnderlyingTimestamp: info.lastUnderlyingTimestamp,
+        executor: info.executor,
+      },
+      ...(options.taskId ? { taskId: options.taskId } : {}),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    };
+  }
+
+  /**
+   * Step 3 of minting, and only needed when no executor completes the mint.
+   *
+   * The ordinary flow does not reach here: the agent's executor submits the FDC
+   * proof and calls `executeMinting` once it sees the payment from
+   * `prepareMintingPayment`. This exists for the case where the minter must
+   * self-execute, and then `payment` is an FDC `Payment` attestation response
+   * whose round trip this runtime does not perform on the caller's behalf.
    */
   async prepareExecuteMinting(options: {
     collateralReservationId: bigint;

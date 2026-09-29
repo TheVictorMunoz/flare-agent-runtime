@@ -159,11 +159,32 @@ on Coston2 today, so this is work rather than a dependency on anyone:
 - the collateral reservation fee for one lot computes to 2043733153638814016 wei,
   about 2.04 C2FLR.
 
-**Needed:** a funded Coston2 key for the reservation fee, testnet XRP to pay the
-agent's underlying address inside the payment window, then
-`prepareExecuteMinting`. The one genuinely unknown part is behaviour under real
-cross-chain timing, including what happens when the payment window expires, which
-is exactly what the synthetic workflow tests cannot tell you.
+**The missing code was written on 2026-09-29.** `prepareMintingPayment` now turns
+a live reservation into the XRPL payment that pays it. Before that the runtime
+could reserve collateral and could self-execute a mint given an FDC proof, but had
+nothing for the step in between, so a mint could not be completed through it at
+all. The module doc had claimed this method existed since the first release.
+
+**`prepareExecuteMinting` is not on the ordinary path.** The agent's executor
+watches for the minter's payment, obtains the FDC proof and calls `executeMinting`
+itself, so a minter completing a normal mint never needs an FDC round trip. That
+matters for scope: FDC being registry-aware only does not block FAssets minting.
+`prepareExecuteMinting` covers the self-execution case, and only that call needs a
+proof.
+
+Three details in the payment are load-bearing, each taken from the deployed system
+rather than assumed, and each covered by a test in `tests/fassets.test.ts`:
+amount is `valueUBA + mintingFeeUBA` and not the value alone; the payment
+reference travels as bare uppercase hex with no `0x` prefix under MemoType
+`text/plain`; and a reservation that is not active is refused rather than paid.
+
+Also on 2026-09-29: FAssets had **no offline test coverage at all** before this,
+only the opt-in live Coston2 test. It now has 14 offline tests.
+
+**Still needed, and this is the whole of what is left:** a funded Coston2 key for
+the reservation fee and testnet XRP to pay the agent inside the payment window,
+then an actual mint. Nothing about behaviour under real cross-chain timing, or
+when the payment window expires, is known yet. No mint has been executed.
 
 ### I3. No real TEE proxy has been contacted — NOT BLOCKED, and one route is wrong
 
@@ -283,7 +304,7 @@ For balance, this is genuinely exercised against real infrastructure, dated
 | **x402 on Flare mainnet** | **Real USD₮0 payment settled through the ProofRails facilitator; challenge validated before signing** |
 | **x402 never pays twice** | **Duplicate request refused with the payer's on-chain balance unchanged** |
 | Approval round trip | Propose, approve via CLI, redeem, tamper rejected, replay rejected, against the durable store |
-| MCP server | 31 tools over stdio (34 at the time of that run; the 3 FCC tools were removed 2026-09-29), live FTSO read, no forbidden tools exposed |
+| MCP server | 32 tools over stdio (34 at the time of that run; the 3 FCC tools were removed 2026-09-29), live FTSO read, no forbidden tools exposed |
 
 All three value-moving paths — XRPL, EVM and x402 — have now been demonstrated
 end to end with externally observable results. The evidence layer has not: no

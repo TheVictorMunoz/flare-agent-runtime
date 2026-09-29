@@ -56,7 +56,7 @@ Next: [give it a policy](#configure-policy), then [a signer](#configure-a-signer
 
 | | |
 |---|---|
-| Automated tests | **441** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
+| Automated tests | **455** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
 | Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
@@ -85,8 +85,8 @@ useful, and not the same as the feature working end to end.
 | **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested |
 | **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator | Induced-failure paths are tested against self-authored mocks only |
 | **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding is fixture-tested | Hash-committed executor acceptance has never been observed |
-| **FAssets** | Prepare-only | Coston2 settings and agent discovery | No reserve, mint or redeem has been executed. Direct minting is not end to end |
-| **FDC** | Registry-aware only | Contract resolution | No attestation request, proof generation or verification. Obtaining the attestation is an external round trip you must perform |
+| **FAssets** | Prepare-only, full minter path | Coston2 settings, agent discovery, reservation fee and reservation reads, all live 2026-09-29 | Every step a minter performs is built and policy-checked (`prepareReserveCollateral`, `prepareMintingPayment`, `prepareRedeem`), but **no reserve, mint or redeem has been executed**. Cross-chain timing and payment-window expiry are untested |
+| **FDC** | Registry-aware only | `FdcHub`, `FdcVerification`, `FdcRequestFeeConfigurations`, `Relay` and the four Fdc2 contracts all resolve on Coston2, 2026-09-29 | No attestation request, proof generation or verification. Note the ordinary FAssets mint does **not** need this: the agent's executor submits the proof. FDC is only needed to self-execute a mint via `prepareExecuteMinting` |
 | **FCC / TEE** | **Paused 2026-09-29** | `GET /info` confirmed against two live Coston2 proxies; `POST /invoke` confirmed absent | Moved out of the supported surface to `flare-agent-runtime/experimental`, and its three MCP tools were removed. Not a supported integration |
 | **Protocol Managed Wallets** | **Paused 2026-09-29** | Nothing | Rides on FCC. `ExternalChainSigner` remains as an extension point, narrowed to `'xrpl'`. No adapter ships and none is faked |
 | **ProofRails** | Integrated, unverified | Nothing end to end | No genuine receipt or evidence bundle has been verified by this runtime |

@@ -549,6 +549,29 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   );
 
   server.registerTool(
+    'fassets_prepare_minting_payment',
+    {
+      title: 'Prepare the XRPL payment that completes a mint',
+      description:
+        'Step 2 of minting. Read a live collateral reservation and build the XRPL payment that pays it: the agent XRPL address, the lot value plus the agent minting fee, and the payment reference as a memo. The agent executor submits the FDC proof afterwards, so no FDC round trip is needed here. Refuses a reservation that is no longer active. Evaluates against policy without executing.',
+      inputSchema: {
+        collateralReservationId: z.string().regex(/^\d+$/),
+        account: z.string().min(25),
+        xrplNetwork: z.enum(['mainnet', 'testnet', 'devnet']).optional(),
+      },
+    },
+    async ({ collateralReservationId, account, xrplNetwork }) =>
+      guard(async () => {
+        const action = await runtime.fassets.prepareMintingPayment({
+          collateralReservationId: BigInt(collateralReservationId),
+          account,
+          ...(xrplNetwork ? { xrplNetwork } : {}),
+        });
+        return { action, evaluation: await runtime.evaluate(action) };
+      }),
+  );
+
+  server.registerTool(
     'fassets_prepare_redeem',
     {
       title: 'Prepare an FXRP redemption',

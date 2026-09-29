@@ -18,7 +18,7 @@ upgrading; nothing else in a release can widen your agent's authority.
   (`fcc_get_extension_info`, `fcc_invoke`, `fcc_wait_for_result`) were removed,
   so an agent can no longer reach it. `runtime.registerFccExtension` and
   `runtime.fcc()` are unchanged for direct callers. The exposed MCP tool count
-  goes from 34 to 31.
+  goes from 34 to 31, then to 32 with `fassets_prepare_minting_payment`.
 
   FCC is still moving upstream: no Flare mainnet deployment, contract source not
   public, no published audit, specification behind the implementation, cosigner
@@ -26,6 +26,27 @@ upgrading; nothing else in a release can widen your agent's authority.
   found the adapter's assumed `POST /invoke` route absent (404 on both); the real
   invocation route is `POST /direct`. Its route table was a guess and the guess
   was wrong, which is the argument for pausing rather than shipping it.
+
+### Added
+
+- **`FAssets.prepareMintingPayment`**, the step that turns a collateral
+  reservation into the XRPL payment that completes a mint. The runtime could
+  previously reserve collateral and self-execute a mint given an FDC proof, but
+  had nothing for the step between them, so a mint could not be completed
+  through it. The module documentation had claimed this method existed since the
+  first release. Exposed over MCP as `fassets_prepare_minting_payment`, taking
+  the tool count to 32.
+
+  It pays `valueUBA + mintingFeeUBA` rather than the lot value alone, carries the
+  payment reference as bare uppercase hex under MemoType `text/plain`, surfaces
+  both reservation deadlines so a caller can refuse a payment that cannot land in
+  time, and refuses a reservation that is no longer active. Each of those is a
+  way to lose the reservation fee, or the XRP, with no error at the time.
+
+- **Offline tests for FAssets.** The module previously had none: its only test
+  was the opt-in live Coston2 suite, so every minting rule was enforced only by
+  reading the code. Fourteen offline tests now cover the minting payment,
+  reservation and redemption paths.
 
 ### Security defaults
 
@@ -80,6 +101,27 @@ is in `docs/b3-findings.md`.
   and the OAuth fragment, and x402 payment rows bypassed it entirely.
 - **FLARE-RT-005 (Medium).** Evidence bundles were downloaded and inflated
   without bounds.
+
+### Added
+
+- **`FAssets.prepareMintingPayment`**, the step that turns a collateral
+  reservation into the XRPL payment that completes a mint. The runtime could
+  previously reserve collateral and self-execute a mint given an FDC proof, but
+  had nothing for the step between them, so a mint could not be completed
+  through it. The module documentation had claimed this method existed since the
+  first release. Exposed over MCP as `fassets_prepare_minting_payment`, taking
+  the tool count to 32.
+
+  It pays `valueUBA + mintingFeeUBA` rather than the lot value alone, carries the
+  payment reference as bare uppercase hex under MemoType `text/plain`, surfaces
+  both reservation deadlines so a caller can refuse a payment that cannot land in
+  time, and refuses a reservation that is no longer active. Each of those is a
+  way to lose the reservation fee, or the XRP, with no error at the time.
+
+- **Offline tests for FAssets.** The module previously had none: its only test
+  was the opt-in live Coston2 suite, so every minting rule was enforced only by
+  reading the code. Fourteen offline tests now cover the minting payment,
+  reservation and redemption paths.
 
 ### Security defaults
 

@@ -149,7 +149,12 @@ export {
 export type { SmartAccountState, PackedUserOperation, MemoOpcode } from './smart-accounts/index.js';
 
 export { FAssets, ASSET_MANAGER_ABI } from './fassets/index.js';
-export type { FAssetSettings, AvailableAgent, CollateralReservationInfo } from './fassets/index.js';
+export type {
+  FAssetSettings,
+  AvailableAgent,
+  CollateralReservationInfo,
+  FAssetsMintingPaymentContext,
+} from './fassets/index.js';
 
 // FCC is paused and no longer part of the supported surface. It moved to
 // `flare-agent-runtime/experimental` on 2026-09-29. See `src/experimental.ts`
