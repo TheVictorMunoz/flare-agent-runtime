@@ -144,16 +144,55 @@ built by this runtime will be ignored or misdispatched.
 **Needed:** confirmation against a live executor, or from the contract authors.
 Isolated in `src/smart-accounts/index.ts`.
 
-### I2. FXRP minting has never completed
+### I2. FXRP minting has never completed — NOT BLOCKED, the counterparties are live
 
 Collateral reservation is prepared and policy-evaluated against live Coston2
 state. Nothing beyond that has run. The workflow crash-safety tests use synthetic
 steps, not real cross-chain timing.
 
-### I3. No real TEE proxy has been contacted
+**Probed live on 2026-09-29.** Everything needed to complete a mint is available
+on Coston2 today, so this is work rather than a dependency on anyone:
+
+- `AssetManager` resolves to `0xc1Ca88b937d0b528842F95d5731ffB586f4fbDFA`;
+- **four agents are accepting business**, with 151, 754, 5 and 14 free lots
+  (924 total);
+- the collateral reservation fee for one lot computes to 2043733153638814016 wei,
+  about 2.04 C2FLR.
+
+**Needed:** a funded Coston2 key for the reservation fee, testnet XRP to pay the
+agent's underlying address inside the payment window, then
+`prepareExecuteMinting`. The one genuinely unknown part is behaviour under real
+cross-chain timing, including what happens when the payment window expires, which
+is exactly what the synthetic workflow tests cannot tell you.
+
+### I3. No real TEE proxy has been contacted — NOT BLOCKED, and one route is wrong
 
 The FCC adapter is tested against an in-process fake. Route shapes are generalised
 from one reference implementation and may not match other extensions.
+
+**Probed live on 2026-09-29.** Two Flare-run TEE proxies on Coston2 answer right
+now, so this was never blocked on finding an operator:
+
+| Route the adapter assumes | `tee-proxy-coston2-1` | `tee-proxy-coston2-transfers` |
+|---|---|---|
+| `GET /info` | **200, correct** | **200, correct** |
+| `POST /invoke` | **404** | **404** |
+| `POST /direct` | 404 | **401**, so the route exists and needs auth |
+
+`/info` returns a real attestation payload: `teeInfo` (challenge, public key x/y,
+signing policy id and hash, chain id, state, TEE timestamp), plus `machineData`,
+`dataSignature`, `attestation` and `proxySignature`.
+
+So the guessed `/info` shape matched reality and **the guessed `/invoke` route did
+not exist on either live proxy**. The invocation path on the transfers proxy is
+`POST /direct`, which returns `401 unauthorized` without credentials. That is a
+real defect in `DEFAULT_ROUTES` in `src/fcc/adapter.ts`, found by pointing the
+adapter at live infrastructure rather than at the fake, in the same class as the
+x402 facilitator `v`/`r`/`s` defect and the ProofRails relative-URL defect.
+
+**Needed:** point the adapter at a live proxy, correct the invoke route, obtain
+credentials for `/direct`, and validate `attestation` and `proxySignature` rather
+than ignoring them. None of that waits on anyone outside Flare.
 
 ### I4. ProofRails evidence verification — partially advanced, still open
 
