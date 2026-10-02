@@ -9,8 +9,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FixedClock } from '../src/core/clock.js';
+import { openStore } from '../src/persistence/index.js';
 import { MemoryStore } from '../src/persistence/memory.js';
 import { SqliteStore } from '../src/persistence/sqlite.js';
 import { microsToUsd, usdToMicros } from '../src/persistence/accounting.js';
@@ -340,4 +342,34 @@ describe('store: sqlite durability', () => {
     expect(recovered?.nonce).toBe(nonce);
     await second.close();
   });
+});
+
+describe('store: opening under contention (battle test F1)', () => {
+  it('waits for a lock and then throws, never falling back to memory', async () => {
+    const path = tempDb();
+    // Rollback-journal mode with an exclusive lock blocks other connections
+    // from reading, which is the contention a starting worker can meet.
+    const holder = new DatabaseSync(path);
+    holder.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE hold (x);');
+    const warnings: string[] = [];
+    const logger = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (message: string) => void warnings.push(message),
+      error: () => undefined,
+      child: () => logger,
+    };
+
+    const started = Date.now();
+    await expect(openStore({ kind: 'sqlite', path }, { logger })).rejects.toThrow(/locked/);
+    // busy_timeout applied to the very first statement, so it waited.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(4500);
+    expect(warnings).toEqual([]);
+
+    holder.exec('ROLLBACK');
+    holder.close();
+    const store = await openStore({ kind: 'sqlite', path }, { logger });
+    expect(store.kind).toBe('sqlite');
+    await store.close();
+  }, 20_000);
 });

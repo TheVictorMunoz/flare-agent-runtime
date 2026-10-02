@@ -18,6 +18,10 @@ export type StoreConfig =
  * SQLite is loaded dynamically so that a Node build without `node:sqlite` still
  * gets a working runtime — with a warning, because cumulative limits then only
  * hold for the lifetime of the process.
+ *
+ * Only a missing module falls back. An error opening or initialising the
+ * database throws: a process that silently swapped a locked database for an
+ * empty in-memory ledger would enforce limits against a private budget (F1).
  */
 export async function openStore(
   config: StoreConfig,
@@ -29,16 +33,27 @@ export async function openStore(
   }
 
   if (config.kind === 'sqlite') {
+    let module: typeof import('./sqlite.js') | undefined;
     try {
-      const { SqliteStore } = await import('./sqlite.js');
-      const store = new SqliteStore(config.path, options.clock ? { clock: options.clock } : {});
-      await store.init();
-      return store;
+      module = await import('./sqlite.js');
     } catch (error) {
       options.logger?.warn(
-        'node:sqlite unavailable, falling back to the in-memory store. Cumulative spending limits will not survive a restart.',
+        'node:sqlite unavailable, falling back to the in-memory store. Cumulative spending limits hold only within this process and will not survive a restart.',
         { error: error instanceof Error ? error.message : String(error) },
       );
+    }
+    if (module) {
+      const store = new module.SqliteStore(
+        config.path,
+        options.clock ? { clock: options.clock } : {},
+      );
+      try {
+        await store.init();
+      } catch (error) {
+        await store.close().catch(() => undefined);
+        throw error;
+      }
+      return store;
     }
   }
 

@@ -10,6 +10,19 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ## [Unreleased]
 
+### Security
+
+- **A worker that opened the SQLite store under contention could silently
+  enforce limits against an empty private ledger.** `openStore` caught every
+  error from opening the database and fell back to the in-memory store, as if
+  `node:sqlite` were missing. `PRAGMA busy_timeout` was set after
+  `PRAGMA journal_mode`, so a process starting while another held the write
+  lock failed that first statement at once and fell back. Found by battle test
+  T1 (F1): in 3 of 25 kill runs one restarted worker was granted between 23 and
+  419 reservations that never reached the shared file. `busy_timeout` is now the
+  first statement, and only a missing `node:sqlite` module falls back. Any error
+  opening or initialising the database now throws.
+
 ### Changed
 
 - **FCC and PMW are paused and are no longer supported integrations.** The FCC

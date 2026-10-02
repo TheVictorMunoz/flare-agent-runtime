@@ -32,10 +32,12 @@ import type {
   X402PaymentRecord,
 } from './types.js';
 
+// busy_timeout comes first: until it is set, any statement that meets another
+// process's lock fails immediately instead of waiting (F1).
 const SCHEMA = `
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS spend (
   id TEXT PRIMARY KEY,
