@@ -6,9 +6,8 @@ finishes, not at the end.
 
 ## Verdict
 
-**Not ready.** T1 found a fail-open path: a process that opens the SQLite store
-under write contention silently falls back to the in-memory store and then
-enforces cumulative limits against a private budget. T2 to T9 have not run.
+**Not ready.** T1 now passes, after fixing a fail-open path it found (F1), but
+T2 to T9 have not run.
 
 ## Baseline
 
@@ -16,19 +15,23 @@ enforces cumulative limits against a private budget. T2 to T9 have not run.
 
 ## Task table
 
-| Task                                  | Result                  | Command                                                                                                                   | Outcome                                       |
-| ------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| T1 cross-process concurrency          | **fail**, see F1 and F2 | `FLARE_AGENT_STORE=.flare-agent/battle-t1.db node scripts/battle/t1-concurrency.mjs --processes 8 --actions 50 --runs 20` | limit 20/20, busy 3/3, kill 22/25, memory 0/1 |
-| T2 policy schema fuzzing              | not run                 |                                                                                                                           |                                               |
-| T3 live suites, Coston2 contradiction | not run                 |                                                                                                                           |                                               |
-| T4 x402 failure injection             | not run                 |                                                                                                                           |                                               |
-| T5 interrupted EVM broadcast          | not run                 |                                                                                                                           |                                               |
-| T6 MCP and store soak                 | not run                 |                                                                                                                           |                                               |
-| T7 hostile input fuzzing, secret scan | not run                 |                                                                                                                           |                                               |
-| T8 signer boundary, round 4           | not run                 |                                                                                                                           |                                               |
-| T9 install rehearsal, publish dry run | not run                 |                                                                                                                           |                                               |
+| Task                                  | Result                | Command                                                                                                                   | Outcome                                                                                         |
+| ------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| T1 cross-process concurrency          | **pass** after F1, F2 | `FLARE_AGENT_STORE=.flare-agent/battle-t1.db node scripts/battle/t1-concurrency.mjs --processes 8 --actions 50 --runs 20` | at `6e32807`: limit 20/20, busy 3/3, kill 5/5, memory 1/1. At `1294a99`: kill 22/25, memory 0/1 |
+| T2 policy schema fuzzing              | not run               |                                                                                                                           |                                                                                                 |
+| T3 live suites, Coston2 contradiction | not run               |                                                                                                                           |                                                                                                 |
+| T4 x402 failure injection             | not run               |                                                                                                                           |                                                                                                 |
+| T5 interrupted EVM broadcast          | not run               |                                                                                                                           |                                                                                                 |
+| T6 MCP and store soak                 | not run               |                                                                                                                           |                                                                                                 |
+| T7 hostile input fuzzing, secret scan | not run               |                                                                                                                           |                                                                                                 |
+| T8 signer boundary, round 4           | not run               |                                                                                                                           |                                                                                                 |
+| T9 install rehearsal, publish dry run | not run               |                                                                                                                           |                                                                                                 |
 
 ## T1 detail
+
+First run at `1294a99`, rerun after the fixes at `6e32807`. After the fix the
+kill scenario was run 35 times with no fallback and no lost reservation, against
+3 failures in 25 runs before it.
 
 `scripts/battle/t1-concurrency.mjs` drives real OS processes through
 `AgentWallet.authorize` with a recording signer against one store file. Every
@@ -52,7 +55,7 @@ action is a 1 C2FLR native transfer priced at $1.
 
 ## Findings
 
-### F1. Store open under contention fails open to the in-memory store (blocking)
+### F1. Store open under contention fails open to the in-memory store (blocking, fixed in `843e7d3`)
 
 **What.** `openStore({ kind: 'sqlite' })` catches every error from opening and
 initialising the database and falls back to `MemoryStore`, treating it as
@@ -80,7 +83,7 @@ product's one job.
 to memory only when `node:sqlite` itself cannot be loaded. An error opening or
 initialising a database must throw.
 
-### F2. An explicitly chosen in-memory store gives no warning (low)
+### F2. An explicitly chosen in-memory store gives no warning (low, fixed in `6e32807`)
 
 **What.** `openStore({ kind: 'memory' })` returns a store that enforces limits
 per process, with no log line. Eight processes each enforced their own $100.

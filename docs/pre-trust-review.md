@@ -111,14 +111,17 @@ checked. The tests were asserting the bypass, not the property.
 whether the design is sound in principle but what *else* is in the same class.
 The finding above suggests the answer is not obviously "nothing".
 
-### B4. Concurrency has only been tested in one process
+### B4. Concurrency has only been tested in one process — CLOSED 2026-10-02
 
 The SQLite `BEGIN IMMEDIATE` reservation is designed for cross-process safety and
-tested only within a single process.
+was tested only within a single process.
 
-**Needed:** multiple concurrent processes against one database file, verifying
-that limits hold and that `busy_timeout` behaves under contention. A failure here
-means cumulative limits are not real in any multi-worker deployment.
+**Closed by battle test T1** (`scripts/battle/t1-concurrency.mjs`, findings in
+`docs/battle-test-findings.md`). Eight processes racing a $100 limit reserved
+exactly $100 in 20 of 20 runs, `busy_timeout` fails cleanly under a held lock,
+and `SIGKILL` mid-reservation leaves no torn row. The run also found that a
+process opening the store under contention silently fell back to the in-memory
+store (F1). That is fixed in `843e7d3`: an open or init error now throws.
 
 ### B5. Policy schema fuzzing
 

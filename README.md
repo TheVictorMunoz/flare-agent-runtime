@@ -199,7 +199,7 @@ plainly:
 | Intended property | How far it has been verified |
 |---|---|
 | **Hard limits** — per-transaction, daily and total caps in USD or deterministic token units; per-asset, per-recipient, per-contract, per-*selector* | **Live** on both chains: over-limit and off-allowlist actions denied before the signer, a non-allowlisted selector denied on an allowlisted contract, cumulative limits bound against real spend. |
-| **Real accounting** — atomic, durable reservations, so five concurrent $30 requests against a $100 daily cap yield three payments | **Tested** in-process against both store adapters. Cross-process contention is untested. |
+| **Real accounting** — atomic, durable reservations, so five concurrent $30 requests against a $100 daily cap yield three payments | **Tested** in-process against both store adapters, and across 8 OS processes on one SQLite file (battle test T1). |
 | **Approvals that bind** — `REQUIRE_APPROVAL` stops the run; the approval is bound to an action hash | **Live** on Coston2 and through the CLI: propose, approve, tampered action rejected, exact action confirmed on chain, replay rejected. |
 | **No double payments** — the x402 authorization is persisted before it leaves the process; ambiguity yields reconciliation, never a repeat | **Live on Flare mainnet.** A real USD₮0 payment settled; a duplicate request was refused with the payer's on-chain balance unchanged. Induced failures (dropped connection, server 409, 5xx) are still mocks only. |
 | **Honest evidence** — ProofRails verification reports each check and its scope | **Mocks only.** The deployed endpoint returned no receipt reference, so no real bundle has been verified. See [`docs/proofrails.md`](docs/proofrails.md). |

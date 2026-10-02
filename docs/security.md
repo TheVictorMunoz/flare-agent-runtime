@@ -140,6 +140,9 @@ concurrency.
 
 Tested: five concurrent $30 requests against a $100 daily cap yield exactly three
 grants, in both adapters, and a restart does not hand back a fresh daily budget.
+Across processes, battle test T1 holds the same limit with 8 OS processes on one
+SQLite file, and a store that cannot be opened throws rather than falling back
+to a private in-memory ledger.
 
 ## Never pay twice
 

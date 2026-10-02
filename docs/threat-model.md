@@ -157,7 +157,7 @@ grants, in both adapters.
 **Residual:** a custom `Store` implementation that does not honour the atomicity
 contract reintroduces the race.
 
-**Evidence:** **Test** — five concurrent $30 requests against a $100 cap yield exactly three grants, in both store adapters. Single-process concurrency only; cross-process contention on the SQLite lock is untested.
+**Evidence:** **Test** — five concurrent $30 requests against a $100 cap yield exactly three grants, in both store adapters. Across processes, battle test T1 ran 8 OS processes against one SQLite file: exactly $100 reserved against a $100 limit in 20 of 20 runs (`scripts/battle/t1-concurrency.mjs`).
 
 ---
 
