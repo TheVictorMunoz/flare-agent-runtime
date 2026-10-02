@@ -55,6 +55,10 @@ export async function openStore(
       }
       return store;
     }
+  } else {
+    options.logger?.warn(
+      'Using the in-memory store. Cumulative spending limits hold only within this process and will not survive a restart.',
+    );
   }
 
   const store = new MemoryStore(options.clock ? { clock: options.clock } : {});

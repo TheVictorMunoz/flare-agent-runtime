@@ -373,3 +373,21 @@ describe('store: opening under contention (battle test F1)', () => {
     await store.close();
   }, 20_000);
 });
+
+describe('store: in-memory selection (battle test F2)', () => {
+  it('warns that limits hold only within this process', async () => {
+    const warnings: string[] = [];
+    const logger = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (message: string) => void warnings.push(message),
+      error: () => undefined,
+      child: () => logger,
+    };
+    const store = await openStore({ kind: 'memory' }, { logger });
+    expect(store.kind).toBe('memory');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('only within this process');
+    await store.close();
+  });
+});

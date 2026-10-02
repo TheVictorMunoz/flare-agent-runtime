@@ -22,6 +22,10 @@ upgrading; nothing else in a release can widen your agent's authority.
   419 reservations that never reached the shared file. `busy_timeout` is now the
   first statement, and only a missing `node:sqlite` module falls back. Any error
   opening or initialising the database now throws.
+- **Choosing the in-memory store now logs a warning.** `openStore({ kind:
+  'memory' })` previously gave no sign that cumulative limits hold only within
+  one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
+  own $100 limit, for $400 reserved without a word.
 
 ### Changed
 
