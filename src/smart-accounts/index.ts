@@ -6,24 +6,28 @@
  * resolves (or CREATE2-deploys) that address's `PersonalAccount` and dispatches
  * the instruction.
  *
- * Two memo opcodes exist for the direct-minting flow:
- *   0xFE — the memo carries `keccak256(PackedUserOperation)`; the operation
- *          bytes are delivered off-chain by an executor;
- *   0xFF — the memo carries the full ABI-encoded `PackedUserOperation` inline.
+ * Two memo opcodes exist for the direct-minting flow. Both start with the same
+ * 10-byte header, `opcode | walletId (1 byte) | executorFeeUBA (8 bytes, big
+ * endian)`:
+ *   0xFE — header, then `keccak256(abi.encode(PackedUserOperation))`, 42 bytes
+ *          in all; the operation bytes are delivered off-chain by an executor;
+ *   0xFF — header, then the full ABI-encoded `PackedUserOperation` inline.
  *
  * The executor and the operator are separate infrastructure roles. This SDK does
  * not perform them and does not pretend to: it prepares the XRPL transaction and
  * reports what still has to happen off-chain. See `docs/xrp-smart-accounts.md`.
  *
- * Reads here are verified live against Coston2. The memo encoders are derived
- * from the documented opcode semantics and are covered by fixture tests; an
- * end-to-end direct-minting run needs a funded XRPL account and a live executor,
- * which were not available in this build.
+ * Reads here are verified live against Coston2. The memo layout and the hash
+ * preimage were confirmed by the Flare contract authors on 2026-10-02, and the
+ * encoders are cross-checked byte for byte against
+ * `@flarenetwork/smart-accounts-encoder` in `tests/smart-accounts-conformance`.
+ * An end-to-end direct-minting run still needs a funded XRPL account and a live
+ * executor.
  */
 
 import { encodeAbiParameters, keccak256, parseAbiParameters, type PublicClient } from 'viem';
 import type { SmartAccountInstructionSummary, XrplPaymentAction } from '../actions/types.js';
-import { NotFoundError } from '../core/errors.js';
+import { NotFoundError, UnsupportedActionError } from '../core/errors.js';
 import type { Address, Hex } from '../core/types.js';
 import type { ContractRegistry } from '../flare/registry.js';
 import type { XrplNetwork } from '../xrpl/client.js';
@@ -91,6 +95,10 @@ export interface SmartAccountState {
 
 export interface EncodeInstructionMemoOptions {
   opcode: MemoOpcode;
+  /** Identifier of the originating smart-account wallet, 0 to 255. */
+  walletId: number;
+  /** Fee the executor takes, in UBA (drops for FXRP). Fits in 8 bytes. */
+  executorFeeUBA: bigint;
   userOperation?: PackedUserOperation;
   /** Supply directly when the hash was computed elsewhere. */
   userOperationHash?: Hex;
@@ -118,18 +126,56 @@ export function userOperationHash(operation: PackedUserOperation): Hex {
   return keccak256(encodePackedUserOperation(operation));
 }
 
+const MAX_EXECUTOR_FEE_UBA = 2n ** 64n - 1n;
+
+/**
+ * The 10-byte header both custom-instruction opcodes start with, as uppercase
+ * hex: opcode, walletId (1 byte), executorFeeUBA (8 bytes, big endian).
+ */
+function instructionHeader(options: EncodeInstructionMemoOptions): string {
+  const { walletId, executorFeeUBA } = options;
+  if (!Number.isInteger(walletId) || walletId < 0 || walletId > 0xff) {
+    throw new UnsupportedActionError(`walletId must be an integer from 0 to 255, got ${walletId}`);
+  }
+  if (
+    typeof executorFeeUBA !== 'bigint' ||
+    executorFeeUBA < 0n ||
+    executorFeeUBA > MAX_EXECUTOR_FEE_UBA
+  ) {
+    throw new UnsupportedActionError(
+      `executorFeeUBA must be a bigint from 0 to 2^64 - 1, got ${String(executorFeeUBA)}`,
+    );
+  }
+  return [
+    options.opcode.slice(2),
+    walletId.toString(16).padStart(2, '0'),
+    executorFeeUBA.toString(16).padStart(16, '0'),
+  ]
+    .join('')
+    .toUpperCase();
+}
+
 /**
  * Build the memo payload for a Smart Account instruction.
  *
  * The returned value is uppercase hex without a `0x` prefix, which is the form
- * an XRPL `MemoData` field takes.
+ * an XRPL `MemoData` field takes. A 0xFE memo is exactly 42 bytes.
  */
 export function encodeInstructionMemo(options: EncodeInstructionMemoOptions): {
   memoData: string;
   opcode: MemoOpcode;
+  walletId: number;
+  executorFeeUBA: bigint;
   userOperationHash?: Hex;
 } {
-  const opcodeByte = options.opcode.slice(2).toUpperCase();
+  if (
+    options.opcode !== MEMO_OPCODE.CUSTOM_INSTRUCTION_INLINE &&
+    options.opcode !== MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH
+  ) {
+    throw new NotFoundError(`Unsupported memo opcode ${options.opcode}`);
+  }
+  const header = instructionHeader(options);
+  const { walletId, executorFeeUBA } = options;
 
   if (options.opcode === MEMO_OPCODE.CUSTOM_INSTRUCTION_INLINE) {
     if (!options.userOperation) {
@@ -137,8 +183,10 @@ export function encodeInstructionMemo(options: EncodeInstructionMemoOptions): {
     }
     const encoded = encodePackedUserOperation(options.userOperation).slice(2).toUpperCase();
     return {
-      memoData: `${opcodeByte}${encoded}`,
+      memoData: `${header}${encoded}`,
       opcode: options.opcode,
+      walletId,
+      executorFeeUBA,
       userOperationHash: userOperationHash(options.userOperation),
     };
   }
@@ -152,9 +200,14 @@ export function encodeInstructionMemo(options: EncodeInstructionMemoOptions): {
         'A hash-committed (0xFE) instruction needs either a userOperation or a userOperationHash',
       );
     }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) {
+      throw new UnsupportedActionError('userOperationHash must be 32 bytes of 0x-prefixed hex');
+    }
     return {
-      memoData: `${opcodeByte}${hash.slice(2).toUpperCase()}`,
+      memoData: `${header}${hash.slice(2).toUpperCase()}`,
       opcode: options.opcode,
+      walletId,
+      executorFeeUBA,
       userOperationHash: hash,
     };
   }
@@ -295,6 +348,10 @@ export class SmartAccounts {
     destination?: string;
     amountDrops: string;
     opcode: MemoOpcode;
+    /** Identifier of the originating smart-account wallet, 0 to 255. */
+    walletId: number;
+    /** Fee the executor takes, in UBA (drops for FXRP). */
+    executorFeeUBA: bigint;
     userOperation?: PackedUserOperation;
     userOperationHash?: Hex;
     /** Flare contracts the operation will call. Policy allowlists apply. */
@@ -319,12 +376,16 @@ export class SmartAccounts {
 
     const memo = encodeInstructionMemo({
       opcode: options.opcode,
+      walletId: options.walletId,
+      executorFeeUBA: options.executorFeeUBA,
       ...(options.userOperation ? { userOperation: options.userOperation } : {}),
       ...(options.userOperationHash ? { userOperationHash: options.userOperationHash } : {}),
     });
 
     const summary: SmartAccountInstructionSummary = {
       opcode: memo.opcode,
+      walletId: memo.walletId,
+      executorFeeUBA: memo.executorFeeUBA.toString(),
       masterAccountController: controller,
       personalAccount,
       ...(memo.userOperationHash ? { userOperationHash: memo.userOperationHash } : {}),

@@ -134,15 +134,19 @@ reasonable reading of the file would forbid, plus review of every `.default()` i
 
 ## Important — should be closed before a public release is promoted
 
-### I1. The `0xFE` memo preimage is an inference
+### I1. The `0xFE` memo preimage is an inference — CLOSED 2026-10-02
 
 `keccak256` over the ABI-encoded `PackedUserOperation`, derived from the
-documented phrase "carry `keccak256(PackedUserOperation)` in the memo". It has
-never been accepted by a live executor. If it is wrong, Smart Account instructions
-built by this runtime will be ignored or misdispatched.
+documented phrase "carry `keccak256(PackedUserOperation)` in the memo".
 
-**Needed:** confirmation against a live executor, or from the contract authors.
-Isolated in `src/smart-accounts/index.ts`.
+**Closed by the Flare contract authors.** The preimage was right: `abi.encode`
+of the struct as one tuple, `signature` included, not the ERC-4337
+`userOpHash`. They reproduced our test vector. The memo layout was wrong: both
+custom opcodes carry a 10-byte header, `opcode | walletId (1) | executorFeeUBA
+(8, big endian)`, which this runtime omitted, so every `0xFE` and `0xFF` memo it
+built would have been rejected. Fixed, with a conformance test against
+`@flarenetwork/smart-accounts-encoder`. Still not accepted by a live executor;
+that waits on an end-to-end run.
 
 ### I2. FXRP minting has never completed — NOT BLOCKED, the counterparties are live
 

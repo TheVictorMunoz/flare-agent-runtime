@@ -441,6 +441,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       inputSchema: {
         xrplAccount: z.string().min(25),
         amountDrops: amountSchema,
+        walletId: z.number().int().min(0).max(255),
+        executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
         userOperationHash: z
           .string()
@@ -450,12 +452,23 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         taskId: z.string().optional(),
       },
     },
-    async ({ xrplAccount, amountDrops, opcode, userOperationHash, destination, taskId }) =>
+    async ({
+      xrplAccount,
+      amountDrops,
+      walletId,
+      executorFeeUBA,
+      opcode,
+      userOperationHash,
+      destination,
+      taskId,
+    }) =>
       guard(async () => {
         const action = await runtime.smartAccounts.prepareInstruction({
           xrplAccount,
           xrplNetwork: (await runtime.status())['xrplNetwork'] as 'mainnet' | 'testnet' | 'devnet',
           amountDrops,
+          walletId,
+          executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
           ...(userOperationHash ? { userOperationHash: userOperationHash as Hex } : {}),
           ...(destination ? { destination } : {}),
@@ -474,6 +487,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       inputSchema: {
         xrplAccount: z.string().min(25),
         amountDrops: amountSchema,
+        walletId: z.number().int().min(0).max(255),
+        executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
         userOperationHash: z
           .string()
@@ -487,6 +502,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     async ({
       xrplAccount,
       amountDrops,
+      walletId,
+      executorFeeUBA,
       opcode,
       userOperationHash,
       destination,
@@ -498,6 +515,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           xrplAccount,
           xrplNetwork: (await runtime.status())['xrplNetwork'] as 'mainnet' | 'testnet' | 'devnet',
           amountDrops,
+          walletId,
+          executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
           ...(userOperationHash ? { userOperationHash: userOperationHash as Hex } : {}),
           ...(destination ? { destination } : {}),

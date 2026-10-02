@@ -36,6 +36,8 @@ suite('live: XRPL signed execution', () => {
 
   const memo = encodeInstructionMemo({
     opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+    walletId: 0,
+    executorFeeUBA: 0n,
     userOperationHash: `0x${'11'.repeat(32)}`,
   });
 
