@@ -79,6 +79,13 @@ jobs:
       - name: License inventory
         run: npm run licenses
 
+      # A dispatch with dry_run left on used to stop after the licence inventory,
+      # so the one command that differs between a dry run and a release was never
+      # exercised. This packs exactly what Publish would and prints the file list.
+      - name: Publish (dry run)
+        if: ${{ !(startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true) }}
+        run: npm publish --dry-run --ignore-scripts --access public
+
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
         run: npm publish --provenance --access public
