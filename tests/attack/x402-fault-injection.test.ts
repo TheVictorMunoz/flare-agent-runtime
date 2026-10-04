@@ -203,6 +203,7 @@ async function faultThenRetry(
   }
   const payments = await store.listX402Payments(10);
   return {
+    paidRequests,
     first,
     second,
     signaturesAfterFirst,
@@ -229,6 +230,8 @@ describe('T4: x402 settlement faults never lead to a second signature', () => {
       expect(result.first).toBeInstanceOf(X402ReconciliationRequiredError);
       expect(result.second).toBeInstanceOf(X402ReconciliationRequiredError);
       expect(result.signaturesTotal).toBe(1);
+      // The retry never reached the server with a payment.
+      expect(result.paidRequests).toBe(1);
       expect(result.payments).toHaveLength(1);
       expect(result.payments[0]?.status).not.toBe('failed');
     });

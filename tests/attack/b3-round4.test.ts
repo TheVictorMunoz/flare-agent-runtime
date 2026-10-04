@@ -752,23 +752,16 @@ describe('T8 / XRPL fields and the Smart Account memo', () => {
     ).toEqual({ outcome: 'refused', calls: 0 });
   });
 
-  it('A35: Smart Account summary that disagrees with the memo header (closed on main)', async () => {
-    // Recorded only. On main the policy now decodes executorFeeUBA from the
-    // memo bytes and denies a summary no memo carries; that change is not on
-    // this branch, so this asserts only that the signed bytes stay the bytes
-    // that were evaluated, whatever the summary says.
+  it('A35: Smart Account summary that disagrees with the memo header is denied', async () => {
+    // Closed on main by xrpl.maxExecutorFeeDrops: the policy decodes the fee
+    // from the memo bytes and denies a summary whose fee no memo carries.
     const { wallet, xrplSigner } = buildHarness(xrplPolicy());
     const action = {
       ...xrplAction(999_999n),
       smartAccountInstruction: { ...xrplAction().smartAccountInstruction, executorFeeUBA: '0' },
     };
-    const grant = await wallet.authorize(action);
-    await wallet.signXrplTransaction(grant, {
-      transaction: xrplTx({ Memos: [{ Memo: { MemoData: memo(999_999n).memoData } }] }),
-    });
-    expect(xrplSigner.calls[0]?.transaction['Memos']).toEqual([
-      { Memo: { MemoData: memo(999_999n).memoData } },
-    ]);
+    await expect(wallet.authorize(action)).rejects.toThrow(/no memo carries that fee/);
+    expect(xrplSigner.calls).toHaveLength(0);
   });
 });
 
