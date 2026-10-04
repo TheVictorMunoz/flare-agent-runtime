@@ -112,6 +112,20 @@ function movesToken(action: AgentAction): boolean {
   );
 }
 
+/**
+ * Whole XRP, as the policy's decimal string, to drops, rounding down.
+ *
+ * Exact integer arithmetic. Before T2-11 this went through a float and
+ * Math.round, so a cap of 0.0000015 XRP admitted 2 drops, and a large cap
+ * could round up past what the owner wrote. Rounding down is exact for the
+ * comparison it feeds: an integer number of drops is at most a cap if and only
+ * if it is at most the cap's floor.
+ */
+export function xrpToDrops(xrp: string): bigint {
+  const [whole = '0', fraction = ''] = xrp.split('.');
+  return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, '0').slice(0, 6));
+}
+
 function lower(value: string | undefined): string {
   return (value ?? '').toLowerCase();
 }
@@ -626,7 +640,7 @@ export class PolicyEngine {
       }
     }
     if (rules.maxAmountXrp) {
-      const maxDrops = BigInt(Math.round(Number(rules.maxAmountXrp) * 1_000_000));
+      const maxDrops = xrpToDrops(rules.maxAmountXrp);
       if (BigInt(action.amountDrops) > maxDrops) {
         reasons.push(
           `XRPL amount ${action.amountDrops} drops exceeds xrpl.maxAmountXrp ${rules.maxAmountXrp} XRP`,
@@ -833,9 +847,7 @@ export class PolicyEngine {
     if (assetKey === 'xrpl:XRP' && this.policy.xrpl.dailyAmountXrp) {
       windows.push({
         windowMs: DAY_MS,
-        maxUnits: BigInt(
-          Math.round(Number(this.policy.xrpl.dailyAmountXrp) * 1_000_000),
-        ).toString(),
+        maxUnits: xrpToDrops(this.policy.xrpl.dailyAmountXrp).toString(),
         label: 'xrpl.dailyAmountXrp',
       });
     }

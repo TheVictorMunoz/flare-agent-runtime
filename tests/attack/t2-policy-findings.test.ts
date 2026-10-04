@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeAction, normalizeContractCall } from '../../src/actions/normalize.js';
 import { PolicyDeniedError } from '../../src/core/errors.js';
+import { xrpToDrops } from '../../src/policy/engine.js';
 import { computeUsd } from '../../src/policy/price.js';
 import { parsePolicy } from '../../src/policy/schema.js';
 import { createFlareAgentRuntime } from '../../src/runtime.js';
@@ -495,5 +496,35 @@ describe('T2-10: sub-micro-dollar values against a USD cap', () => {
     expect(computeUsd('1500000', 6, 10n ** 18n, 18)).toBe('1.5');
     expect(computeUsd('0', 18, 10n ** 18n, 18)).toBe('0');
     expect(computeUsd('1', 18, 10n ** 18n, 18)).toBe('0.000001');
+  });
+});
+
+describe('T2-11: XRP caps converted through a float', () => {
+  const payment = (drops: string) => ({
+    type: 'xrpl_payment' as const,
+    domain: 'xrpl' as const,
+    xrplNetwork: 'testnet' as const,
+    account: 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh',
+    destination: 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe',
+    amountDrops: drops,
+  });
+
+  it('does not round maxAmountXrp up to the next drop', async () => {
+    const { wallet } = buildHarness(basePolicy({ xrpl: { maxAmountXrp: '0.0000015' } }));
+    expect((await wallet.evaluate(payment('1'))).decision).toBe('ALLOW');
+    expect((await wallet.evaluate(payment('2'))).decision).toBe('DENY');
+  });
+
+  it('converts dailyAmountXrp exactly, however large', async () => {
+    const { wallet } = buildHarness(basePolicy({ xrpl: { dailyAmountXrp: '9007199254.7409915' } }));
+    const evaluation = await wallet.evaluate(payment('1'));
+    const daily = evaluation.assetWindows.find((w) => w.label === 'xrpl.dailyAmountXrp');
+    expect(daily?.maxUnits).toBe('9007199254740991');
+  });
+
+  it('converts whole and fractional XRP exactly', () => {
+    expect(xrpToDrops('100')).toBe(100_000_000n);
+    expect(xrpToDrops('0.000001')).toBe(1n);
+    expect(xrpToDrops('1.23456789')).toBe(1_234_567n);
   });
 });
