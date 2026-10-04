@@ -739,7 +739,12 @@ export class FlareAgentRuntime {
     if (!this.policy.xrpl.requireSmartAccountDestination) return {};
     try {
       const wallets = await this.smartAccounts.getProviderWallets();
-      return { smartAccountProviderWallets: wallets };
+      // Memo instructions travel through FAssets direct minting, so its XRPL
+      // address is a Smart Account destination too.
+      const directMinting = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
+      return {
+        smartAccountProviderWallets: directMinting ? [...wallets, directMinting] : wallets,
+      };
     } catch (error) {
       this.logger.warn('could not read Smart Account provider wallets; policy will fail closed', {
         error: error instanceof Error ? error.message : String(error),
@@ -887,6 +892,7 @@ export async function createFlareAgentRuntime(
       })
     : undefined;
 
+  const fassets = new FAssets(flare.publicClient, flare.registry, network);
   const runtime = new FlareAgentRuntime({
     network,
     flare,
@@ -900,8 +906,10 @@ export async function createFlareAgentRuntime(
     tools: new ToolRegistry(),
     workflows: new WorkflowEngine(store, clock, logger),
     x402,
-    smartAccounts: new SmartAccounts(flare.publicClient, flare.registry),
-    fassets: new FAssets(flare.publicClient, flare.registry, network),
+    smartAccounts: new SmartAccounts(flare.publicClient, flare.registry, () =>
+      fassets.directMintingPaymentAddress(),
+    ),
+    fassets,
     proofrails,
     evidenceVerifier,
     xrplOptions: {

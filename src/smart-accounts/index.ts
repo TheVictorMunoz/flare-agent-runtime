@@ -221,6 +221,12 @@ export class SmartAccounts {
   constructor(
     private readonly client: PublicClient,
     private readonly registry: ContractRegistry,
+    /**
+     * The FAssets direct-minting XRPL address. `0xFE`/`0xFF` memos only reach
+     * `MemoInstructionsFacet` through a direct-minting payment, so this is
+     * where those instructions go by default.
+     */
+    private readonly directMintingAddress?: () => Promise<string | undefined>,
   ) {}
 
   /** MasterAccountController address, resolved from the registry. */
@@ -364,6 +370,20 @@ export class SmartAccounts {
     const personalAccount = await this.getPersonalAccount(options.xrplAccount);
 
     let destination = options.destination;
+    if (!destination && this.directMintingAddress) {
+      // Read from the deployed contracts: an XRPL payment to the AssetManager's
+      // direct-minting address with no destination tag and a first memo that
+      // is not a 32- or 48-byte minting reference mints FXRP into the sender's
+      // personal account, and MemoInstructionsFacet.handleMintedFAssets then
+      // executes the 0xFE/0xFF instruction. A provider wallet is the route for
+      // 32-byte payment-reference instructions, where these memos do nothing.
+      destination = await this.directMintingAddress();
+      if (!destination) {
+        throw new NotFoundError(
+          'This network has no FAssets direct-minting address, which 0xFE/0xFF memo instructions need',
+        );
+      }
+    }
     if (!destination) {
       const wallets = await this.getProviderWallets();
       destination = wallets[0];

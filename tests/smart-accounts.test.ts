@@ -13,6 +13,7 @@ import { PolicyDeniedError, SignerUnavailableError } from '../src/core/errors.js
 import type { Address, Hex } from '../src/core/types.js';
 import {
   MEMO_OPCODE,
+  SmartAccounts,
   encodeInstructionMemo,
   encodePackedUserOperation,
   userOperationHash,
@@ -381,5 +382,55 @@ describe('smart accounts: the executor fee is bounded by policy', () => {
     );
     expect(evaluation.decision).toBe('DENY');
     expect(evaluation.reasons.join(' ')).toContain('it must be 42');
+  });
+});
+
+describe('smart accounts: memo instructions route through FAssets direct minting', () => {
+  const DIRECT_MINTING_XRPL = 'rDirectMintingAddressxxxxxxxxxxxxx';
+  const PERSONAL = '0x00000000000000000000000000000000000000Aa' as Address;
+
+  function smartAccounts(directMinting?: string) {
+    const client = {
+      async readContract({ functionName }: { functionName: string }): Promise<unknown> {
+        if (functionName === 'getPersonalAccount') return PERSONAL;
+        if (functionName === 'getXrplProviderWallets') return [PROVIDER_WALLET];
+        throw new Error(`unexpected read: ${functionName}`);
+      },
+    } as unknown as ConstructorParameters<typeof SmartAccounts>[0];
+    const registry = {
+      async address(): Promise<Address> {
+        return '0x434936d47503353f06750Db1A444DBDC5F0AD37c';
+      },
+    } as unknown as ConstructorParameters<typeof SmartAccounts>[1];
+    return new SmartAccounts(client, registry, async () => directMinting);
+  }
+
+  const options = {
+    xrplAccount: USER_XRPL,
+    xrplNetwork: 'testnet' as const,
+    amountDrops: '10000000',
+    opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+    walletId: 0,
+    executorFeeUBA: 0n,
+    userOperationHash: `0x${'ab'.repeat(32)}` as Hex,
+  };
+
+  it('pays the direct-minting address by default, not a provider wallet', async () => {
+    const action = await smartAccounts(DIRECT_MINTING_XRPL).prepareInstruction(options);
+    expect(action.destination).toBe(DIRECT_MINTING_XRPL);
+  });
+
+  it('refuses rather than guessing when the network has no direct-minting address', async () => {
+    await expect(smartAccounts(undefined).prepareInstruction(options)).rejects.toThrow(
+      /direct-minting address/,
+    );
+  });
+
+  it('still honours an explicit destination', async () => {
+    const action = await smartAccounts(DIRECT_MINTING_XRPL).prepareInstruction({
+      ...options,
+      destination: PROVIDER_WALLET,
+    });
+    expect(action.destination).toBe(PROVIDER_WALLET);
   });
 });

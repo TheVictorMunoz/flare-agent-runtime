@@ -52,6 +52,17 @@ upgrading; nothing else in a release can widen your agent's authority.
   bytes of the data. Once `authorize()` began binding the two (T8-2), every
   self-executed mint was refused. Signatures now come from viem's
   `toFunctionSignature`, with a test for this path, which had none.
+- **`0xFE`/`0xFF` Smart Account instructions were sent to the wrong XRPL
+  address by default.** `prepareInstruction` paid the first registered
+  provider wallet. The deployed Coston2 contracts show that memo instructions
+  arrive only through FAssets direct minting:
+  `DirectMintingFacet` mints into the sender's personal account, and
+  `MemoInstructionsFacet.handleMintedFAssets` executes the memo. Provider
+  wallets carry the 32-byte payment-reference instructions, where these memos
+  do nothing. The default destination is now the AssetManager's
+  direct-minting address, and preparation refuses rather than guesses when a
+  network has none. `xrpl.requireSmartAccountDestination` accepts that
+  address.
 - **Choosing the in-memory store now logs a warning.** `openStore({ kind:
   'memory' })` previously gave no sign that cumulative limits hold only within
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
