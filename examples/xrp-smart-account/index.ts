@@ -92,6 +92,9 @@ async function main(): Promise<void> {
       xrplNetwork: 'testnet',
       amountDrops: '10000000', // 10 XRP
       opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      // Stand-ins; use the originating wallet's id and the executor's quoted fee.
+      walletId: 0,
+      executorFeeUBA: 0n,
       userOperationHash: operationHash,
       targets: [settings.assetManager as Address],
     });

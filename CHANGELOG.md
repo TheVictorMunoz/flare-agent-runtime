@@ -27,6 +27,27 @@ upgrading; nothing else in a release can widen your agent's authority.
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
   own $100 limit, for $400 reserved without a word.
 
+### Fixed
+
+- **Smart Account `0xFE` and `0xFF` memos were missing their 10-byte header,
+  so the MasterAccountController would have rejected every one.** Both opcodes
+  start with `opcode | walletId (1 byte) | executorFeeUBA (8 bytes, big
+  endian)`. The runtime wrote the opcode and went straight to the hash or the
+  inline operation, giving a 33-byte `0xFE` memo where 42 are required. The
+  Flare contract authors confirmed the layout on 2026-10-02, and confirmed that
+  the hash preimage was already right: `keccak256(abi.encode(op))` as one tuple,
+  `signature` included, not the ERC-4337 `userOpHash`.
+
+  **Breaking:** `encodeInstructionMemo` and `smartAccounts.prepareInstruction`
+  now require `walletId` (0 to 255) and `executorFeeUBA` (bigint). The CLI's
+  `smart-account prepare` needs `--wallet-id` and `--executor-fee`, and the
+  `smart_account_prepare_instruction` and `smart_account_execute_instruction`
+  MCP tools take `walletId` and `executorFeeUBA`. Neither has a default: a
+  guessed wallet id or fee is a wrong memo. Both appear in the instruction
+  summary, so they are part of the action hash an approval binds to. The
+  encoders are now checked byte for byte against
+  `@flarenetwork/smart-accounts-encoder` 0.1.2, added as a dev dependency.
+
 ### Changed
 
 - **FCC and PMW are paused and are no longer supported integrations.** The FCC

@@ -9,9 +9,9 @@ resolved at runtime and are not hardcoded.
 
 What was **not** exercised end to end: a complete direct-minting run. That needs a
 funded XRPL account and a live executor, neither of which was available. The memo
-encoders are covered by fixture tests and derived from the documented opcode
-semantics; treat them as implemented-and-tested rather than
-proven-against-a-live-executor.
+layout and hash preimage were confirmed by the Flare contract authors on
+2026-10-02, and the encoders are checked byte for byte against Flare's
+`@flarenetwork/smart-accounts-encoder`. No live executor has accepted one yet.
 
 ## Smart Accounts
 
@@ -51,8 +51,16 @@ destination that is not on the on-chain list. If the list cannot be read, the ru
 | Opcode | Meaning |
 |---|---|
 | `0x00` | Legacy collateral reservation |
-| `0xFE` | Custom instruction, memo carries `keccak256(PackedUserOperation)`; the operation bytes are delivered off-chain by an executor |
-| `0xFF` | Custom instruction, memo carries the full ABI-encoded `PackedUserOperation` inline |
+| `0xFE` | Custom instruction, header then `keccak256(abi.encode(PackedUserOperation))`, 42 bytes; the operation bytes are delivered off-chain by an executor |
+| `0xFF` | Custom instruction, header then the full ABI-encoded `PackedUserOperation` inline |
+
+Both custom opcodes start with the same 10-byte header:
+
+| Bytes | Field |
+|---|---|
+| 1 | opcode, `FE` or `FF` |
+| 1 | `walletId`, the originating smart-account wallet, 0 to 255 |
+| 8 | `executorFeeUBA`, the executor's fee in UBA (drops for FXRP), big endian |
 
 `PackedUserOperation` is the ERC-4337 v0.7 struct: `sender`, `nonce`, `initCode`,
 `callData`, `accountGasLimits`, `preVerificationGas`, `gasFees`,
@@ -64,15 +72,17 @@ import { encodeInstructionMemo, userOperationHash, MEMO_OPCODE } from 'flare-age
 const hash = userOperationHash(operation);          // keccak256(abi.encode(op))
 const memo = encodeInstructionMemo({
   opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,      // 0xFE
+  walletId: 0,
+  executorFeeUBA: 0n,
   userOperationHash: hash,
 });
-// memo.memoData -> "FE" + 64 hex chars, uppercase, ready for XRPL MemoData
+// memo.memoData -> 84 hex chars (42 bytes), uppercase, ready for XRPL MemoData
 ```
 
-The `0xFE` preimage is `keccak256` over the ABI-encoded struct, derived from the
-documented description "carry `keccak256(PackedUserOperation)` in the memo". If a
-live executor disagrees with that preimage, this is the line to change; it is
-isolated in `src/smart-accounts/index.ts` and covered by fixtures.
+The hash is `keccak256` over `abi.encode(op)` with the struct encoded as one
+tuple, `signature` included. It is not the ERC-4337 `userOpHash`. The Flare
+contract authors confirmed this on 2026-10-02 and reproduced the test vector in
+`tests/smart-accounts.test.ts`.
 
 ### Roles this SDK does not perform
 
@@ -262,5 +272,5 @@ Live Coston2 and XRPL testnet reads, prepare-only, nothing signed. With
 - **Executor and operator roles are not implemented**, by design.
 - **Redemption preparation is implemented; the redemption *lifecycle* is not
   tracked**, because completion depends on agent behaviour on the XRPL side.
-- **The `0xFE` hash preimage is derived from documentation**, not confirmed
-  against a live executor.
+- **No live executor has accepted a memo from this runtime yet.** The layout and
+  preimage are confirmed by the contract authors and match Flare's encoder.

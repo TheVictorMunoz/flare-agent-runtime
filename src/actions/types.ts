@@ -166,6 +166,10 @@ export interface XrplPaymentAction extends ActionBase {
 export interface SmartAccountInstructionSummary {
   /** Memo opcode: `0xFE` hash-committed, `0xFF` inline, `0x00` collateral reservation. */
   readonly opcode: string;
+  /** Originating smart-account wallet, from the memo header. */
+  readonly walletId?: number;
+  /** Executor fee in UBA (drops for FXRP), from the memo header, as a decimal string. */
+  readonly executorFeeUBA?: string;
   readonly masterAccountController: Address;
   readonly personalAccount?: Address;
   /** keccak256 of the PackedUserOperation for 0xFE. */

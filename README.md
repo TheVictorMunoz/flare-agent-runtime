@@ -56,7 +56,7 @@ Next: [give it a policy](#configure-policy), then [a signer](#configure-a-signer
 
 | | |
 |---|---|
-| Automated tests | **457** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
+| Automated tests | **468** unit and integration, plus **111** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
 | Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
@@ -84,7 +84,7 @@ useful, and not the same as the feature working end to end.
 | **EVM signing** | Complete | Signed native, `WNat.deposit()` and ERC-20 transfers on Coston2, confirmed on chain | Mainnet execution is untested |
 | **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested |
 | **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator | Induced-failure paths are tested against self-authored mocks only |
-| **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding is fixture-tested | Hash-committed executor acceptance has never been observed |
+| **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding matches `@flarenetwork/smart-accounts-encoder` byte for byte | Hash-committed executor acceptance has never been observed |
 | **FAssets** | Prepare-only, full minter path | Coston2 settings, agent discovery, reservation fee and reservation reads, all live 2026-09-29 | Every step a minter performs is built and policy-checked (`prepareReserveCollateral`, `prepareMintingPayment`, `prepareRedeem`), but **no reserve, mint or redeem has been executed**. Cross-chain timing and payment-window expiry are untested |
 | **FDC** | Registry-aware only | `FdcHub`, `FdcVerification`, `FdcRequestFeeConfigurations`, `Relay` and the four Fdc2 contracts all resolve on Coston2, 2026-09-29 | No attestation request, proof generation or verification. Note the ordinary FAssets mint does **not** need this: the agent's executor submits the proof. FDC is only needed to self-execute a mint via `prepareExecuteMinting` |
 | **FCC / TEE** | **Paused 2026-09-29** | `GET /info` confirmed against two live Coston2 proxies; `POST /invoke` confirmed absent | Moved out of the supported surface to `flare-agent-runtime/experimental`, and its three MCP tools were removed. Not a supported integration |
@@ -535,6 +535,8 @@ const instruction = await runtime.smartAccounts.prepareInstruction({
   xrplNetwork: 'testnet',
   amountDrops: '10000000',
   opcode: '0xFE',                    // hash-committed; 0xFF carries it inline
+  walletId: 0,                       // originating smart-account wallet, 0 to 255
+  executorFeeUBA: 0n,                // executor's fee, in drops for FXRP
   userOperationHash: '0x…',
 });
 
@@ -714,7 +716,7 @@ Real ones only.
 - **The Turnkey adapter is not live-tested.** No Turnkey credentials were
   available. It targets the current supported SDK mechanism, and its
   configuration and missing-package failure modes are covered by tests.
-- **Smart Account memo encoders are fixture-tested, not executed end to end.**
+- **Smart Account memo encoders match Flare's encoder, not executed end to end.**
   Reads are verified live against Coston2. A full direct-minting run needs a
   funded XRPL account and a live executor, neither of which was available.
 - **FDC proof generation is not performed.** `prepareExecuteMinting` builds the

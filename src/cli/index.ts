@@ -56,7 +56,8 @@ Commands:
   proofrails verify <id>              Verify evidence and report every check
 
   smart-account lookup <xrpl-address>
-  smart-account prepare <xrpl-address> --drops <n> [--opcode 0xFE|0xFF] [--uop-hash 0x..]
+  smart-account prepare <xrpl-address> --drops <n> --wallet-id <0-255> --executor-fee <uba>
+                       [--opcode 0xFE|0xFF] [--uop-hash 0x..]
 
   fassets status
   fassets prepare-mint --lots <n> [--agent <address>]
@@ -479,11 +480,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           if (sub === 'prepare') {
             const drops = flagString(flags, 'drops');
             if (!drops) throw new Error('smart-account prepare needs --drops <n>');
+            const walletId = flagString(flags, 'wallet-id');
+            const executorFee = flagString(flags, 'executor-fee');
+            if (!walletId || !/^\d+$/.test(walletId)) {
+              throw new Error('smart-account prepare needs --wallet-id <0-255>');
+            }
+            if (!executorFee || !/^\d+$/.test(executorFee)) {
+              throw new Error('smart-account prepare needs --executor-fee <uba>');
+            }
             const status = await runtime.status();
             const action = await runtime.smartAccounts.prepareInstruction({
               xrplAccount,
               xrplNetwork: status['xrplNetwork'] as 'mainnet' | 'testnet' | 'devnet',
               amountDrops: drops,
+              walletId: Number(walletId),
+              executorFeeUBA: BigInt(executorFee),
               opcode: (flagString(flags, 'opcode') ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as
                 '0xFE' | '0xFF',
               ...(flagString(flags, 'uop-hash')

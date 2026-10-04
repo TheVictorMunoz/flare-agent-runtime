@@ -65,6 +65,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@flarenetwork/smart-accounts-encoder": "0.1.2",
     "@types/node": "^22.15.0",
     "@typescript-eslint/eslint-plugin": "^8.46.0",
     "@typescript-eslint/parser": "^8.46.0",

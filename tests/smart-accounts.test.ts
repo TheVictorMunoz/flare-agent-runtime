@@ -74,28 +74,64 @@ describe('smart accounts: instruction encoding', () => {
     expect(userOperationHash(FIXTURE_USER_OP)).toBe(keccak256(encoded));
   });
 
-  it('builds a 0xFE memo carrying the operation hash', () => {
+  it('builds a 42-byte 0xFE memo: opcode, walletId, executor fee, operation hash', () => {
     const memo = encodeInstructionMemo({
       opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      walletId: 42,
+      executorFeeUBA: 1_000_000n,
       userOperation: FIXTURE_USER_OP,
     });
 
     expect(memo.opcode).toBe('0xFE');
-    expect(memo.memoData.startsWith('FE')).toBe(true);
-    // One opcode byte plus a 32-byte hash.
-    expect(memo.memoData).toHaveLength(2 + 64);
-    expect(`0x${memo.memoData.slice(2).toLowerCase()}`).toBe(userOperationHash(FIXTURE_USER_OP));
+    expect(memo.memoData).toHaveLength(42 * 2);
+    expect(memo.memoData.slice(0, 2)).toBe('FE');
+    expect(memo.memoData.slice(2, 4)).toBe('2A');
+    // Eight bytes, big endian.
+    expect(memo.memoData.slice(4, 20)).toBe('00000000000F4240');
+    expect(`0x${memo.memoData.slice(20).toLowerCase()}`).toBe(userOperationHash(FIXTURE_USER_OP));
+    expect(memo.walletId).toBe(42);
+    expect(memo.executorFeeUBA).toBe(1_000_000n);
   });
 
-  it('builds a 0xFF memo carrying the operation inline', () => {
+  it('matches the hash the Flare contract authors reproduced', () => {
+    // Confirmed 2026-10-02: keccak256(abi.encode(op)) as one tuple, signature
+    // included, not the ERC-4337 userOpHash.
+    const operation: PackedUserOperation = {
+      sender: '0x1111111111111111111111111111111111111111',
+      nonce: 0n,
+      initCode: '0x',
+      callData: '0xdeadbeef',
+      accountGasLimits: `0x${'00'.repeat(32)}`,
+      preVerificationGas: 0n,
+      gasFees: `0x${'00'.repeat(32)}`,
+      paymasterAndData: '0x',
+      signature: '0x',
+    };
+    expect(userOperationHash(operation)).toBe(
+      '0xdb7b0656e14de517c16125cc17d6f7349911e9e53bad0830ef5a97f957ecd4bf',
+    );
+    const memo = encodeInstructionMemo({
+      opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      walletId: 0,
+      executorFeeUBA: 0n,
+      userOperation: operation,
+    });
+    expect(memo.memoData).toBe(
+      'FE000000000000000000DB7B0656E14DE517C16125CC17D6F7349911E9E53BAD0830EF5A97F957ECD4BF',
+    );
+  });
+
+  it('builds a 0xFF memo: the same 10-byte header, then the operation inline', () => {
     const memo = encodeInstructionMemo({
       opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_INLINE,
+      walletId: 7,
+      executorFeeUBA: 0n,
       userOperation: FIXTURE_USER_OP,
     });
 
     expect(memo.opcode).toBe('0xFF');
-    expect(memo.memoData.startsWith('FF')).toBe(true);
-    const inline = `0x${memo.memoData.slice(2).toLowerCase()}`;
+    expect(memo.memoData.slice(0, 20)).toBe('FF070000000000000000');
+    const inline = `0x${memo.memoData.slice(20).toLowerCase()}`;
     expect(inline).toBe(encodePackedUserOperation(FIXTURE_USER_OP).toLowerCase());
   });
 
@@ -103,15 +139,49 @@ describe('smart accounts: instruction encoding', () => {
     const hash = `0x${'ab'.repeat(32)}` as Hex;
     const memo = encodeInstructionMemo({
       opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      walletId: 255,
+      executorFeeUBA: 2n ** 64n - 1n,
       userOperationHash: hash,
     });
-    expect(memo.memoData).toBe(`FE${'AB'.repeat(32)}`);
+    expect(memo.memoData).toBe(`FEFF${'FF'.repeat(8)}${'AB'.repeat(32)}`);
+  });
+
+  it('refuses a walletId or executor fee that does not fit its field', () => {
+    const base = {
+      opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      userOperationHash: `0x${'ab'.repeat(32)}` as Hex,
+    };
+    for (const walletId of [-1, 256, 1.5, Number.NaN]) {
+      expect(() => encodeInstructionMemo({ ...base, walletId, executorFeeUBA: 0n })).toThrow(
+        /walletId/,
+      );
+    }
+    for (const executorFeeUBA of [-1n, 2n ** 64n]) {
+      expect(() => encodeInstructionMemo({ ...base, walletId: 0, executorFeeUBA })).toThrow(
+        /executorFeeUBA/,
+      );
+    }
+  });
+
+  it('refuses a 0xFE hash that is not 32 bytes', () => {
+    expect(() =>
+      encodeInstructionMemo({
+        opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+        walletId: 0,
+        executorFeeUBA: 0n,
+        userOperationHash: `0x${'ab'.repeat(31)}` as Hex,
+      }),
+    ).toThrow(/32 bytes/);
   });
 
   it('refuses a 0xFF instruction with nothing to inline', () => {
-    expect(() => encodeInstructionMemo({ opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_INLINE })).toThrow(
-      /needs a userOperation/,
-    );
+    expect(() =>
+      encodeInstructionMemo({
+        opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_INLINE,
+        walletId: 0,
+        executorFeeUBA: 0n,
+      }),
+    ).toThrow(/needs a userOperation/);
   });
 
   it('encodes memo text as uppercase hex', () => {
