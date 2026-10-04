@@ -20,6 +20,7 @@
 
 import { isEvmAction, type AgentAction } from '../actions/types.js';
 import { encodeEvmAction } from '../actions/encode.js';
+import { snapshotAction } from '../actions/snapshot.js';
 import { AuditLog, type AuditEntry } from '../core/audit.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -236,10 +237,11 @@ export class AgentWallet {
    * Throws `PolicyDeniedError` on DENY and `ApprovalRequiredError` on
    * REQUIRE_APPROVAL. In both cases nothing has been reserved or signed.
    */
-  async authorize(
-    action: AgentAction,
-    options: AuthorizeOptions = {},
-  ): Promise<AuthorizationGrant> {
+  async authorize(input: AgentAction, options: AuthorizeOptions = {}): Promise<AuthorizationGrant> {
+    // Everything below works on a private frozen copy. The grant carries this
+    // copy to the signing check, so nothing the caller does to its own object
+    // after this line can change what a signature is compared against.
+    const action = snapshotAction(input);
     const actionId = newActionId();
     const idempotencyKey = options.idempotencyKey ?? action.idempotencyKey ?? newIdempotencyKey();
     const evaluation = await this.engine.evaluate(action, options);
@@ -391,7 +393,7 @@ export class AgentWallet {
       }
     }
 
-    const grant: AuthorizationGrant = {
+    const grant: AuthorizationGrant = Object.freeze({
       actionId,
       actionHash: evaluation.actionHash,
       action,
@@ -400,7 +402,7 @@ export class AgentWallet {
       spendId,
       nativeSpendId,
       approvalId,
-    };
+    });
     this.#liveGrants.add(grant);
 
     await this.store.upsertExecution({
