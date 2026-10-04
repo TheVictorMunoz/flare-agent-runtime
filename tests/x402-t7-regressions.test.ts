@@ -198,6 +198,7 @@ describe('T7-F2: hostile challenge shapes are refused as challenge errors, never
     ['an amount past uint256', { amount: String(2n ** 256n) }],
     ['a 400-digit amount', { amount: '9'.repeat(400) }],
     ['a null extra', { extra: null }],
+    ['a maxTimeoutSeconds whose toString is a string', { maxTimeoutSeconds: { toString: 'x' } }],
   ])('refuses %s before policy, leaving no payment row', async (_name, overrides) => {
     const result = await pay(body([option(overrides)]));
     expect(result.error).toBeInstanceOf(X402ChallengeInvalidError);

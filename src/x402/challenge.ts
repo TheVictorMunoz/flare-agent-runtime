@@ -183,7 +183,7 @@ export function validateRequirements(option: X402PaymentRequirements): void {
     option.maxTimeoutSeconds <= 0
   ) {
     throw new X402ChallengeInvalidError(
-      `Payment option maxTimeoutSeconds ${String(option.maxTimeoutSeconds)} is not a positive integer`,
+      `Payment option maxTimeoutSeconds ${printable(option.maxTimeoutSeconds)} is not a positive integer`,
     );
   }
   if (typeof option.extra !== 'object' || option.extra === null || Array.isArray(option.extra)) {
