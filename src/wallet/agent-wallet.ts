@@ -22,6 +22,7 @@ import { isEvmAction, type AgentAction } from '../actions/types.js';
 import { encodeEvmAction } from '../actions/encode.js';
 import { snapshotAction } from '../actions/snapshot.js';
 import { assertActionConsistent } from '../actions/verify.js';
+import { EIP3009_TYPES } from '../x402/types.js';
 import { AuditLog, type AuditEntry } from '../core/audit.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -653,6 +654,24 @@ export class AgentWallet {
       throw new SignerUnavailableError(
         `Refusing to sign typed data of type ${request.primaryType}; only TransferWithAuthorization is authorised.`,
         { primaryType: request.primaryType },
+      );
+    }
+
+    // The struct definition and the domain key set are part of what gets
+    // signed. A caller-chosen `types` or an extra domain field such as `salt`
+    // produced a signature over a struct or domain policy never saw (T8-6).
+    // Only the canonical EIP-3009 shape is signed.
+    const sameKeys = (value: object, expected: readonly string[]): boolean => {
+      const keys = Object.keys(value).sort();
+      return keys.length === expected.length && keys.every((key, i) => key === expected[i]);
+    };
+    if (
+      !sameKeys(request.domain, ['chainId', 'name', 'verifyingContract', 'version']) ||
+      JSON.stringify(request.types) !== JSON.stringify(EIP3009_TYPES)
+    ) {
+      throw new SignerUnavailableError(
+        'The typed data presented for signing is not the canonical EIP-3009 TransferWithAuthorization (domain keys or struct types differ).',
+        { actionHash: grant.actionHash },
       );
     }
 
