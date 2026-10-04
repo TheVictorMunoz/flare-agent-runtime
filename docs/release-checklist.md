@@ -52,7 +52,7 @@ commit. Rows marked "live" need network and are opt-in.
 | XRPL testnet signed execution | **YES** | `LIVE_XRPL_EXECUTE_TESTS=true`, 6/6. Self-funded from the faucet; moves only worthless testnet XRP |
 | Flare mainnet read-only matrix | **YES** | `LIVE_FLARE_MAINNET_READ_TESTS=true`, 7/7. Chain id, registry, deployed bytecode, three FTSO feeds with bounded age |
 | x402 conformance, no value | **YES** | `tests/x402-conformance.test.ts`, cross-validated against `@x402/core@2.22.0` schemas |
-| Coston2 signed execution | **NO** | Needs a funded Coston2 key. Not a regression risk from this branch: the EVM signing path is unchanged apart from the shared grant ceiling |
+| Coston2 signed execution | **YES** | Re-run 2026-10-04 on `025dbde` with the repository's Coston2 test key: 8/8 (`LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live`). The earlier NO was stale; `pre-trust-review.md` had it right (battle test T3) |
 | Flare mainnet value test | **NO, by scope** | Requires separate explicit approval. Not required for release; it is a business decision, not a gate |
 
 ## Claims and documentation
