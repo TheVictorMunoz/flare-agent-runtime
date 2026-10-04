@@ -7,7 +7,7 @@
  * itself, so a later edit cannot quietly reintroduce them. See docs/battle/T9.md.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 interface Manifest {
@@ -35,5 +35,22 @@ describe('package manifest', () => {
     // 22.13.0 is the first release where both work without flags.
     const [major, minor] = floorOf(pkg.engines.node);
     expect(major > 22 || (major === 22 && minor >= 13)).toBe(true);
+  });
+
+  it('offers types only to importers, so TypeScript and Node agree that require() fails', () => {
+    // A `types` condition beside `import` matches for every resolver, including
+    // a CommonJS one. TypeScript under `nodenext` then accepted
+    // `import { createFlareAgentRuntime } from 'flare-agent-runtime'` in a .cts
+    // file, and Node threw ERR_PACKAGE_PATH_NOT_EXPORTED when it ran.
+    for (const [subpath, target] of Object.entries(pkg.exports)) {
+      expect(Object.keys(target as object), subpath).toEqual(['import']);
+      const conditions = (target as { import: Record<string, string> }).import;
+      expect(Object.keys(conditions), subpath).toEqual(['types', 'default']);
+      expect(conditions['types'], subpath).toMatch(/^\.\/dist\/.+\.d\.ts$/);
+      expect(conditions['default'], subpath).toMatch(/^\.\/dist\/.+\.js$/);
+      // Built output is not checked in; its source must exist.
+      const source = conditions['default']!.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts');
+      expect(existsSync(source), source).toBe(true);
+    }
   });
 });
