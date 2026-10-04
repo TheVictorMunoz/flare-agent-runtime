@@ -16,7 +16,7 @@
 
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Abi } from 'viem';
 import { UnsupportedActionError } from '../core/errors.js';
-import { isFlareNetworkName, networkConfig } from '../flare/chains.js';
+import { isFlareNetworkName, networkConfig, networkForChainId } from '../flare/chains.js';
 import { ASSET_MANAGER_ABI } from '../fassets/abi.js';
 import { ERC4626_ABI, tryDecodeCalldata } from './normalize.js';
 import type { AgentAction, EvmAction } from './types.js';
@@ -171,6 +171,18 @@ export function assertActionConsistent(action: AgentAction): void {
         refuse('signature does not hash to the calldata selector');
       }
       return;
+    case 'x402_payment': {
+      // The signed EIP-712 domain uses `chainId`; policy reads `caip2` and
+      // `network`. All three must name the same chain (T8, finding 3).
+      if (action.caip2 !== `eip155:${action.chainId}`) {
+        refuse(`caip2 ${action.caip2} does not name chain ${action.chainId}`);
+      }
+      const known = networkForChainId(action.chainId);
+      if ((known?.name ?? 'unknown') !== action.network) {
+        refuse(`network ${action.network} is not the network of chain ${action.chainId}`);
+      }
+      return;
+    }
     default:
       return;
   }

@@ -552,6 +552,17 @@ describe('T8 / typed-data fields', () => {
     });
   });
 
+  it('A40: a pre-built x402 action cannot split caip2, network and chainId, or pay an unnamed chain', async () => {
+    const { wallet, evmSigner } = buildHarness(x402Policy());
+    await expect(wallet.authorize({ ...X402_ACTION, chainId: 14 })).rejects.toThrow(
+      /does not name chain/,
+    );
+    await expect(
+      wallet.authorize({ ...X402_ACTION, caip2: 'eip155:8453', chainId: 8453, network: 'unknown' }),
+    ).rejects.toThrow(/not a known Flare network/);
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
   it('A28: an extra domain field or a redefined struct type is refused', async () => {
     expect(await signTyped(typedRequest({ domain: { salt: `0x${'22'.repeat(32)}` } }))).toEqual({
       outcome: 'refused',

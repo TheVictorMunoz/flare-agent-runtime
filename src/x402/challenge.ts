@@ -142,8 +142,19 @@ export function normalizeChallenge(
 ): X402PaymentAction {
   validateRequirements(option);
 
-  const [, reference] = option.network.split(':');
-  const chainId = Number.parseInt(reference ?? '', 10);
+  // The authorization is EIP-712 over an EVM chain id, so only an eip155
+  // network with a canonical decimal reference can be paid. Anything else used
+  // to be parsed with parseInt and signed for whatever chain that produced,
+  // while policy saw a non-Flare network and skipped the network allowlist
+  // (T8, finding 3).
+  const [namespace, reference] = option.network.split(':');
+  if (namespace !== 'eip155' || !reference || !/^[1-9]\d{0,15}$/.test(reference)) {
+    throw new X402ChallengeInvalidError(
+      `Payment option network ${option.network} is not an eip155 chain this runtime can sign for`,
+      { network: option.network },
+    );
+  }
+  const chainId = Number(reference);
   const flareNetwork = networkForCaip2(option.network);
   const url = new URL(options.endpoint);
 
