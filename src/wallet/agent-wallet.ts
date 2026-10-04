@@ -20,6 +20,9 @@
 
 import { isEvmAction, type AgentAction } from '../actions/types.js';
 import { encodeEvmAction } from '../actions/encode.js';
+import { snapshotAction } from '../actions/snapshot.js';
+import { assertActionConsistent } from '../actions/verify.js';
+import { EIP3009_TYPES } from '../x402/types.js';
 import { AuditLog, type AuditEntry } from '../core/audit.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -236,10 +239,14 @@ export class AgentWallet {
    * Throws `PolicyDeniedError` on DENY and `ApprovalRequiredError` on
    * REQUIRE_APPROVAL. In both cases nothing has been reserved or signed.
    */
-  async authorize(
-    action: AgentAction,
-    options: AuthorizeOptions = {},
-  ): Promise<AuthorizationGrant> {
+  async authorize(input: AgentAction, options: AuthorizeOptions = {}): Promise<AuthorizationGrant> {
+    // Everything below works on a private frozen copy. The grant carries this
+    // copy to the signing check, so nothing the caller does to its own object
+    // after this line can change what a signature is compared against.
+    const action = snapshotAction(input);
+    // Policy reads descriptive fields; the signer signs bytes. Refuse an action
+    // where the two disagree before anything is evaluated (T8-2).
+    assertActionConsistent(action);
     const actionId = newActionId();
     const idempotencyKey = options.idempotencyKey ?? action.idempotencyKey ?? newIdempotencyKey();
     const evaluation = await this.engine.evaluate(action, options);
@@ -391,7 +398,7 @@ export class AgentWallet {
       }
     }
 
-    const grant: AuthorizationGrant = {
+    const grant: AuthorizationGrant = Object.freeze({
       actionId,
       actionHash: evaluation.actionHash,
       action,
@@ -400,7 +407,7 @@ export class AgentWallet {
       spendId,
       nativeSpendId,
       approvalId,
-    };
+    });
     this.#liveGrants.add(grant);
 
     await this.store.upsertExecution({
@@ -647,6 +654,24 @@ export class AgentWallet {
       throw new SignerUnavailableError(
         `Refusing to sign typed data of type ${request.primaryType}; only TransferWithAuthorization is authorised.`,
         { primaryType: request.primaryType },
+      );
+    }
+
+    // The struct definition and the domain key set are part of what gets
+    // signed. A caller-chosen `types` or an extra domain field such as `salt`
+    // produced a signature over a struct or domain policy never saw (T8-6).
+    // Only the canonical EIP-3009 shape is signed.
+    const sameKeys = (value: object, expected: readonly string[]): boolean => {
+      const keys = Object.keys(value).sort();
+      return keys.length === expected.length && keys.every((key, i) => key === expected[i]);
+    };
+    if (
+      !sameKeys(request.domain, ['chainId', 'name', 'verifyingContract', 'version']) ||
+      JSON.stringify(request.types) !== JSON.stringify(EIP3009_TYPES)
+    ) {
+      throw new SignerUnavailableError(
+        'The typed data presented for signing is not the canonical EIP-3009 TransferWithAuthorization (domain keys or struct types differ).',
+        { actionHash: grant.actionHash },
       );
     }
 
@@ -1073,6 +1098,21 @@ export class AgentWallet {
    */
   async release(grant: AuthorizationGrant, reason: string): Promise<void> {
     this.assertGrantKnown(grant);
+    // A grant that has signed cannot be "released": its signature may already
+    // be on chain, and releasing handed the amount back to the budget. The
+    // wallet knows which grants signed, so it enforces the rule documented
+    // above instead of trusting the caller (T8-5).
+    if (this.#consumedGrants.has(grant)) {
+      this.logger.warn('release() called on a signed grant; recording needs_reconciliation', {
+        actionId: grant.actionId,
+        reason,
+      });
+      await this.settle(grant, {
+        status: 'needs_reconciliation',
+        error: { message: `release refused after signing: ${reason}` },
+      });
+      return;
+    }
     for (const id of [grant.spendId, grant.nativeSpendId]) {
       if (!id) continue;
       await this.store.updateSpendState(id, 'released', { meta: { releaseReason: reason } });

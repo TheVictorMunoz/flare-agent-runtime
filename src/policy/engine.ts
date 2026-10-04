@@ -268,6 +268,14 @@ export class PolicyEngine {
       if (action.network !== 'unknown' && !this.policy.networks.includes(action.network)) {
         reasons.push(`x402 network ${action.network} is not in the allowed networks list`);
       }
+      // A chain that is not a known Flare network is outside the global
+      // allowlist, so it can only be paid when the owner named it explicitly.
+      // Previously an empty x402.allowedNetworks let it through (T8-3).
+      if (action.network === 'unknown' && allowed.length === 0) {
+        reasons.push(
+          `x402 network ${action.caip2} is not a known Flare network and x402.allowedNetworks does not name it`,
+        );
+      }
       return;
     }
     if (action.type === 'xrpl_payment') {

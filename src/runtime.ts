@@ -360,9 +360,11 @@ export class FlareAgentRuntime {
     });
 
     try {
+      // Encode from the frozen copy policy evaluated, never from the caller's
+      // object, which may have changed while authorize() was awaiting (T8-1).
       const result: EvmExecutionResult = await this.executor.execute(
         grant,
-        action,
+        grant.action as EvmAction,
         from,
         simulation ?? { ok: true },
         {

@@ -385,6 +385,17 @@ export class SqliteStore implements Store {
     });
   }
 
+  async consumeApproval(id: string, consumedAt: string): Promise<boolean> {
+    // One conditional statement, so the status test and the write are atomic
+    // across processes sharing the database file.
+    const result = this.db
+      .prepare(
+        `UPDATE approvals SET status = 'consumed', consumed_at = ? WHERE id = ? AND status = 'approved'`,
+      )
+      .run(consumedAt, id);
+    return Number(result.changes) === 1;
+  }
+
   async listApprovals(
     filter: { status?: ApprovalRecord['status'] } = {},
   ): Promise<ApprovalRecord[]> {

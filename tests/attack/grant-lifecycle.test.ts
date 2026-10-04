@@ -106,8 +106,13 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
       await wallet.signXrplTransaction(grant, { transaction: envelope });
     }
 
+    // FLARE-RT-002: release() on a grant signed long before must still work.
     await wallet.release(first, 'abandoned by the caller');
-    expect(await store.getSpend(first.spendId!)).toMatchObject({ state: 'released' });
+    expect(wallet.outstandingSignedGrantCount()).toBe(520);
+    // T8-5: this grant signed, so release() records needs_reconciliation and
+    // keeps the hold. It used to assert `released`, which refunded the budget
+    // for a signature that may already be on chain.
+    expect(await store.getSpend(first.spendId!)).toMatchObject({ state: 'submitted' });
   });
 
   it('frees an outstanding slot only on settle or release', async () => {
