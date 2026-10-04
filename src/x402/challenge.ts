@@ -35,6 +35,21 @@ function isAddress(value: unknown): value is Address {
   return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
+/**
+ * The chain id of a canonical `eip155:<decimal>` CAIP-2 string, or undefined.
+ *
+ * Canonical means no sign, no leading zero, no exponent, no hex, no trailing
+ * text, and a safe integer, so that the string the policy engine compares and
+ * the number the signer binds are the same chain.
+ */
+export function eip155ChainId(network: unknown): number | undefined {
+  if (typeof network !== 'string') return undefined;
+  const match = /^eip155:([1-9][0-9]{0,15})$/.exec(network);
+  if (!match) return undefined;
+  const chainId = Number(match[1]);
+  return Number.isSafeInteger(chainId) ? chainId : undefined;
+}
+
 /** Pick the option the caller is willing to pay, or explain why none fit. */
 export function selectPaymentOption(
   challenge: X402PaymentRequired,
@@ -82,10 +97,16 @@ export function selectPaymentOption(
 
 /** Structural validation of a single option. */
 export function validateRequirements(option: X402PaymentRequirements): void {
-  if (!/^[a-z0-9-]+:[A-Za-z0-9-]+$/.test(option.network)) {
+  // The chain id signed into the EIP-712 domain is read from this string, so it
+  // must be one the policy engine reads the same way. Before T7-F1 any
+  // `namespace:reference` passed and the chain id was `parseInt` of the
+  // reference: `solana:114` evaluated as an unknown network, skipped the
+  // `networks` allowlist, and was signed for chain 114 (Coston2). This client
+  // only signs EIP-3009, so only a canonical `eip155:<decimal>` is acceptable.
+  if (eip155ChainId(option.network) === undefined) {
     throw new X402ChallengeInvalidError(
-      `Payment option network ${option.network} is not a CAIP-2 identifier`,
-      { network: option.network },
+      `Payment option network ${String(option.network)} is not a canonical eip155 CAIP-2 identifier (eip155:<chain id>)`,
+      { network: String(option.network) },
     );
   }
   if (!isAddress(option.asset)) {
@@ -142,8 +163,8 @@ export function normalizeChallenge(
 ): X402PaymentAction {
   validateRequirements(option);
 
-  const [, reference] = option.network.split(':');
-  const chainId = Number.parseInt(reference ?? '', 10);
+  // validateRequirements guarantees a canonical eip155 network here.
+  const chainId = eip155ChainId(option.network) as number;
   const flareNetwork = networkForCaip2(option.network);
   const url = new URL(options.endpoint);
 
@@ -153,7 +174,7 @@ export function normalizeChallenge(
     type: 'x402_payment',
     domain: 'http',
     caip2: option.network,
-    chainId: Number.isNaN(chainId) ? -1 : chainId,
+    chainId,
     network: (flareNetwork?.name ?? 'unknown') as FlareNetworkName | 'unknown',
     scheme: option.scheme,
     token: option.asset as Address,
