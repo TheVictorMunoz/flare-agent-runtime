@@ -53,4 +53,25 @@ describe('package manifest', () => {
       expect(existsSync(source), source).toBe(true);
     }
   });
+
+  it('names the source repository, which npm provenance checks at publish', () => {
+    // `npm publish --provenance` fails with E422 when repository.url does not
+    // match the GitHub repository the attestation was minted in, and the
+    // manifest had no repository field at all. Compared against the clone URL
+    // README gives, so the two cannot drift apart.
+    const readme = readFileSync('README.md', 'utf8');
+    const clone = /git clone (https:\/\/github\.com\/[\w.-]+\/[\w.-]+?)(?:\.git)?\s/.exec(readme);
+    expect(clone, 'README has a git clone line').not.toBeNull();
+    const repository = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+    expect(repository).toBe(`git+${clone![1]}.git`);
+  });
+
+  it('ships every bin target as a node script, in the form npm does not rewrite', () => {
+    // A leading "./" made `npm publish` warn that it "cleaned" each bin entry.
+    for (const [name, target] of Object.entries(pkg.bin)) {
+      expect(target, name).toMatch(/^bin\/[\w-]+\.mjs$/);
+      expect(pkg.files).toContain(target.split('/')[0]);
+      expect(readFileSync(target, 'utf8').startsWith('#!/usr/bin/env node\n'), name).toBe(true);
+    }
+  });
 });
