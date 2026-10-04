@@ -695,6 +695,10 @@ export class AgentWallet {
       mismatches.push('verifyingContract');
     }
     if (request.domain.chainId !== action.chainId) mismatches.push('chainId');
+    // The policy engine evaluated `caip2`; the signature binds `chainId`. They
+    // must name the same chain, or an action built outside normalizeChallenge
+    // could be evaluated as one network and signed for another (T7-F1).
+    if (action.caip2 !== `eip155:${String(action.chainId)}`) mismatches.push('caip2');
 
     // The EIP-712 domain decides which contract will accept the signature, so it
     // must be the domain the policy engine evaluated, not one the caller chose.

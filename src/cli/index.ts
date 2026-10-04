@@ -10,7 +10,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { describeError } from '../core/errors.js';
+import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
@@ -564,7 +564,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return withRuntime(flags, head, async (runtime) => {
           if (sub === 'show') {
             if (!id) throw new Error('Usage: flare-agent workflows show <id>');
-            print(await runtime.workflows.get(id), true);
+            const workflow = await runtime.workflows.get(id);
+            // Printed `undefined` and exited 0 before T7-F4.
+            if (!workflow) throw new NotFoundError(`No workflow with id ${id}`, { id });
+            print(workflow, true);
             return 0;
           }
           const status = flagString(flags, 'status') as
@@ -593,6 +596,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         });
         const { startStdioServer } = await import('../mcp/server.js');
         await startStdioServer(runtime);
+        // Serve until the client closes stdin. `startStdioServer` resolves once
+        // the transport is connected, and returning then let
+        // `bin/flare-agent.mjs` call `process.exit(0)` under the server before
+        // it answered a single request (T7-F3).
+        await new Promise<void>((resolve) => {
+          process.stdin.once('end', resolve);
+          process.stdin.once('close', resolve);
+        });
+        await runtime.close();
         return 0;
       }
 

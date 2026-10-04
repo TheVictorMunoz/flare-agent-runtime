@@ -18,7 +18,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { describeError, isRuntimeError } from '../core/errors.js';
+import { NotFoundError, describeError, isRuntimeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
@@ -28,7 +28,18 @@ import { MEMO_OPCODE } from '../smart-accounts/index.js';
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
 function ok(value: unknown): ToolResult {
-  return { content: [{ type: 'text', text: safeStringify(redact(value), 2) }] };
+  // `JSON.stringify(undefined)` is undefined, which the MCP SDK rejects as an
+  // invalid result, so the agent saw a protocol error instead of an answer (T7-F4).
+  return { content: [{ type: 'text', text: safeStringify(redact(value), 2) ?? 'null' }] };
+}
+
+/** A lookup that found nothing is a structured NOT_FOUND, not an empty result. */
+async function found<T>(what: string, id: string, lookup: Promise<T | undefined>): Promise<T> {
+  const value = await lookup;
+  if (value === undefined || value === null) {
+    throw new NotFoundError(`No ${what} with id ${id}`, { id });
+  }
+  return value;
 }
 
 /**
@@ -297,7 +308,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description: 'Details of one approval request, including why it was required.',
       inputSchema: { id: z.string().min(3) },
     },
-    async ({ id }) => guard(() => runtime.approvals.get(id)),
+    async ({ id }) => guard(() => found('approval request', id, runtime.approvals.get(id))),
   );
 
   // ------------------------------------------------------------------ x402 ---
@@ -676,7 +687,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description: 'Full step-by-step state of one workflow.',
       inputSchema: { workflowId: z.string().min(3) },
     },
-    async ({ workflowId }) => guard(() => runtime.workflows.get(workflowId)),
+    async ({ workflowId }) =>
+      guard(() => found('workflow', workflowId, runtime.workflows.get(workflowId))),
   );
 
   return server;
