@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeAction, normalizeContractCall } from '../../src/actions/normalize.js';
 import { PolicyDeniedError } from '../../src/core/errors.js';
+import { parsePolicy } from '../../src/policy/schema.js';
 import { createFlareAgentRuntime } from '../../src/runtime.js';
 import { BOB, USDT0, basePolicy, buildHarness } from '../helpers.js';
 
@@ -174,5 +175,88 @@ describe('T2-02: token decimals the caller did not establish', () => {
     } finally {
       await runtime.store.close?.();
     }
+  });
+});
+
+describe('T2-03: unit-limit keys that parse but never match', () => {
+  const xrplPayment = (drops: string) => ({
+    type: 'xrpl_payment' as const,
+    domain: 'xrpl' as const,
+    xrplNetwork: 'testnet' as const,
+    account: 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh',
+    destination: 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe',
+    amountDrops: drops,
+  });
+
+  it('applies a perAsset limit keyed by a checksummed token address', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({
+        spending: { perAsset: { [`coston2:${USDT0}`]: { perTransactionUnits: '1000000' } } },
+      }),
+    );
+    const evaluation = await wallet.evaluate(
+      normalizeAction({
+        type: 'token_transfer',
+        network: 'coston2',
+        token: USDT0,
+        recipient: BOB,
+        amount: '1000001',
+        decimals: 6,
+      }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('perTransactionUnits');
+  });
+
+  it('applies xrpl:xrp the same as xrpl:XRP, for limits, windows and approvals', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({
+        spending: { perAsset: { 'xrpl:xrp': { perTransactionUnits: '5000000' } } },
+        approval: { requiredAboveUnits: { 'XRPL:XRP': '1000000' } },
+      }),
+    );
+    const over = await wallet.evaluate(xrplPayment('5000001'));
+    expect(over.decision).toBe('DENY');
+    const needsHuman = await wallet.evaluate(xrplPayment('2000000'));
+    expect(needsHuman.decision).toBe('REQUIRE_APPROVAL');
+  });
+
+  it('applies a dailyUnits window under an upper-case network name', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({ spending: { perAsset: { 'COSTON2:native': { dailyUnits: '100' } } } }),
+    );
+    const evaluation = await wallet.evaluate(
+      normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' }),
+    );
+    expect(evaluation.assetWindows.map((w) => w.maxUnits)).toEqual(['100']);
+  });
+
+  it('applies x402.maxPaymentUnits keyed by a checksummed address', () => {
+    const policy = parsePolicy(basePolicy({ x402: { maxPaymentUnits: { [USDT0]: '2000' } } }));
+    expect(policy.x402.maxPaymentUnits).toEqual({ [USDT0.toLowerCase()]: '2000' });
+  });
+
+  it('rejects a key that cannot name an asset, and two spellings of one key', () => {
+    expect(() =>
+      parsePolicy(basePolicy({ spending: { perAsset: { 'flare:USDT0': { dailyUnits: '1' } } } })),
+    ).toThrow(/perAsset/);
+    expect(() =>
+      parsePolicy(basePolicy({ approval: { requiredAboveUnits: { USDT0: '1' } } })),
+    ).toThrow(/requiredAboveUnits/);
+    expect(() =>
+      parsePolicy(basePolicy({ x402: { maxPaymentUnits: { 'flare:native': '1' } } })),
+    ).toThrow(/maxPaymentUnits/);
+    expect(() =>
+      parsePolicy(
+        basePolicy({
+          spending: {
+            perAsset: {
+              [`coston2:${USDT0}`]: { dailyUnits: '1' },
+              [`coston2:${USDT0.toLowerCase()}`]: { dailyUnits: '1000000000' },
+            },
+          },
+        }),
+      ),
+    ).toThrow(/duplicates key/);
   });
 });

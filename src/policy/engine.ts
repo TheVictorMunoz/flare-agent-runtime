@@ -660,7 +660,8 @@ export class PolicyEngine {
       }
     }
 
-    const assetLimits = this.policy.spending.perAsset[value.assetKey];
+    // Policy keys are folded to lowercase at parse time (T2-03).
+    const assetLimits = this.policy.spending.perAsset[value.assetKey.toLowerCase()];
     if (assetLimits?.perTransactionUnits) {
       if (BigInt(value.amount) > BigInt(assetLimits.perTransactionUnits)) {
         reasons.push(
@@ -716,7 +717,7 @@ export class PolicyEngine {
       }
     }
 
-    const unitThreshold = rules.requiredAboveUnits[value.assetKey];
+    const unitThreshold = rules.requiredAboveUnits[value.assetKey.toLowerCase()];
     if (unitThreshold && BigInt(value.amount) > BigInt(unitThreshold)) {
       approvalReasons.push(
         `amount ${value.amount} is above the approval threshold of ${unitThreshold} base units for ${value.assetKey}`,
@@ -759,7 +760,7 @@ export class PolicyEngine {
 
   private buildAssetWindows(assetKey: string): SpendLimitWindow[] {
     const windows: SpendLimitWindow[] = [];
-    const limits = this.policy.spending.perAsset[assetKey];
+    const limits = this.policy.spending.perAsset[assetKey.toLowerCase()];
     if (limits?.dailyUnits) {
       windows.push({
         windowMs: DAY_MS,
