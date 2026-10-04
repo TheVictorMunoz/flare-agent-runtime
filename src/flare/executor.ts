@@ -12,6 +12,7 @@
 
 import {
   BaseError,
+  keccak256,
   ContractFunctionRevertedError,
   type Hex as ViemHex,
   type TransactionReceipt,
@@ -169,7 +170,17 @@ export class FlareExecutor {
       ...(fees.maxPriorityFeePerGas ? { maxPriorityFeePerGas: fees.maxPriorityFeePerGas } : {}),
     };
 
+    await this.wallet.markSigning(grant);
     const signed = await this.wallet.signEvmTransaction(grant, request);
+    // The hash of a signed transaction is fixed by its bytes, so it can be
+    // recorded before broadcast. A crash from here on leaves a findable hash.
+    await this.wallet.markSigned(grant, {
+      hash: keccak256(signed as ViemHex),
+      raw: signed,
+      nonce,
+      from: prepared.from,
+      chainId: prepared.chainId,
+    });
 
     let transactionHash: Hex;
     try {

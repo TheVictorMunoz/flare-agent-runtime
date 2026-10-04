@@ -22,6 +22,16 @@ upgrading; nothing else in a release can widen your agent's authority.
   419 reservations that never reached the shared file. `busy_timeout` is now the
   first statement, and only a missing `node:sqlite` module falls back. Any error
   opening or initialising the database now throws.
+- **A crash between signing and broadcast left an EVM spend nothing could
+  resolve.** The transaction hash was stored only after the node answered, so
+  a process killed after broadcast left a `reserved` record with no hash: the
+  payment landed, the budget stayed held forever, and no restart could tell
+  what happened. Battle test T5 reproduced it on Coston2 with real kills. The
+  executor now records the signed transaction (hash, raw bytes, nonce) before
+  broadcast, and `reconcile()` settles it from the chain. T5 also caught a
+  first version of `reconcile()` that released a record whose nonce was spent
+  but whose receipt the RPC withheld, which let a replay pay a second time on
+  Coston2. That branch now stays open.
 - **Choosing the in-memory store now logs a warning.** `openStore({ kind:
   'memory' })` previously gave no sign that cumulative limits hold only within
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
@@ -47,6 +57,17 @@ upgrading; nothing else in a release can widen your agent's authority.
   summary, so they are part of the action hash an approval binds to. The
   encoders are now checked byte for byte against
   `@flarenetwork/smart-accounts-encoder` 0.1.2, added as a dev dependency.
+
+### Added
+
+- **`runtime.reconcile()` and `flare-agent reconcile`** settle EVM spend
+  records that an interrupted process left open, by asking the chain. A signed
+  transaction with a receipt is confirmed (or released if it reverted). One
+  with no receipt and a free nonce is rebroadcast from its stored bytes, which
+  is the same signature and cannot become a second payment. A reservation that
+  never reached the signer is released. Anything ambiguous, including a spent
+  nonce with no receipt, is reported and left open, because releasing it
+  would let a replay pay twice.
 
 ### Security defaults
 

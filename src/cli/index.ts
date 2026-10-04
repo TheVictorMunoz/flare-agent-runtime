@@ -41,6 +41,7 @@ Commands:
   simulate --file <action.json>       Simulate an action described in JSON
   evaluate --file <action.json>       Evaluate an action against policy
   execute  --file <action.json>       Run the full pipeline for an action
+  reconcile                           Settle EVM actions an interrupted run left open
 
   approvals list [--status <s>]       List approval requests
   approvals show <id>                 Show one approval request in full
@@ -281,6 +282,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     switch (head) {
       case 'status':
         print(await withRuntime(flags, head, (runtime) => runtime.status()), true);
+        return 0;
+
+      case 'reconcile':
+        print(await withRuntime(flags, head, (runtime) => runtime.reconcile()), true);
         return 0;
 
       case 'balances': {

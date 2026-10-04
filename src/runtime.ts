@@ -64,6 +64,15 @@ import { WorkflowEngine } from './workflow/engine.js';
 import { X402Client } from './x402/client.js';
 import { XrplClient, type XrplNetwork } from './xrpl/client.js';
 
+/** What `runtime.reconcile()` did with one open spend record. */
+export interface ReconcileOutcome {
+  spendId: string;
+  idempotencyKey: string;
+  outcome: 'confirmed' | 'released' | 'rebroadcast' | 'unknown';
+  transactionHash?: string;
+  detail: string;
+}
+
 export interface CreateRuntimeOptions {
   /** Flare network for EVM operations. Defaults to `coston2`. */
   network?: FlareNetworkName;
@@ -580,6 +589,113 @@ export class FlareAgentRuntime {
       );
     }
     return this.evidenceVerifier.verifyReceipt(receiptId);
+  }
+
+  /**
+   * Settle EVM spend records that an interrupted process left open.
+   *
+   * Each record is judged against the chain, never against memory:
+   *
+   * - a signed transaction with a receipt is `confirmed`, or `released` if it
+   *   reverted;
+   * - a signed transaction with no receipt whose nonce is spent is reported and
+   *   left open: the RPC may simply not be returning its receipt, and releasing
+   *   it would let a replay pay twice;
+   * - a signed transaction with no receipt and its nonce still free is
+   *   rebroadcast from the stored bytes. That is the same signature, so it can
+   *   never become a second payment;
+   * - a reservation that never reached the signer is `released`;
+   * - a reservation that reached the signer but has no stored signature is left
+   *   as it is and reported, because only an operator can tell whether that
+   *   signature escaped.
+   *
+   * XRPL and x402 records are not touched here.
+   */
+  async reconcile(): Promise<ReconcileOutcome[]> {
+    const outcomes: ReconcileOutcome[] = [];
+    const client = this.flare.publicClient;
+    for (const record of await this.wallet.outstandingSignedActions()) {
+      if (record.actionType === 'xrpl_payment' || record.actionType.startsWith('x402')) continue;
+      const signed = record.meta['signedTransaction'] as
+        { hash: Hex; raw: Hex; nonce: number; from: Address; chainId: number } | undefined;
+      const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
+
+      if (!signed) {
+        if (record.meta['signingStartedAt']) {
+          outcomes.push({
+            ...base,
+            outcome: 'unknown',
+            detail: 'reached the signer but no signed transaction was stored',
+          });
+        } else {
+          await this.store.updateSpendState(record.id, 'released', {
+            meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never reached the signer' },
+          });
+          outcomes.push({ ...base, outcome: 'released', detail: 'never reached the signer' });
+        }
+        continue;
+      }
+      if (signed.chainId !== this.flare.publicClient.chain?.id) continue;
+
+      const receipt = await client
+        .getTransactionReceipt({ hash: signed.hash })
+        .catch(() => undefined);
+      if (receipt) {
+        const state = receipt.status === 'success' ? 'confirmed' : 'released';
+        await this.store.updateSpendState(record.id, state, {
+          txHash: signed.hash,
+          meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: receipt.status },
+        });
+        outcomes.push({
+          ...base,
+          outcome: state,
+          transactionHash: signed.hash,
+          detail: `receipt ${receipt.status}`,
+        });
+        continue;
+      }
+
+      const latest = await client.getTransactionCount({ address: signed.from, blockTag: 'latest' });
+      if (latest > signed.nonce) {
+        // The nonce is spent but this hash has no receipt. That is either a
+        // different transaction at the same nonce or this one behind an RPC
+        // that will not report it. Releasing would free the idempotency key
+        // and let a replay pay a second time, so it stays open (T5).
+        outcomes.push({
+          ...base,
+          outcome: 'unknown',
+          transactionHash: signed.hash,
+          detail: `nonce ${signed.nonce} is spent but ${signed.hash} has no receipt from this RPC; check another node before releasing`,
+        });
+        continue;
+      }
+
+      try {
+        await client.sendRawTransaction({ serializedTransaction: signed.raw });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/already known|known transaction|nonce too low/i.test(message)) {
+          outcomes.push({
+            ...base,
+            outcome: 'unknown',
+            transactionHash: signed.hash,
+            detail: `rebroadcast failed: ${message}`,
+          });
+          continue;
+        }
+      }
+      await this.store.updateSpendState(record.id, 'submitted', {
+        txHash: signed.hash,
+        meta: { reconciledAt: this.clock.nowIso(), rebroadcast: true },
+      });
+      outcomes.push({
+        ...base,
+        outcome: 'rebroadcast',
+        transactionHash: signed.hash,
+        detail: 'same signed bytes sent again',
+      });
+    }
+    return outcomes;
   }
 
   async close(): Promise<void> {

@@ -11,6 +11,7 @@ export type {
   ExecuteOptions,
   ExecuteResult,
   PrepareResult,
+  ReconcileOutcome,
 } from './runtime.js';
 
 export * from './actions/types.js';

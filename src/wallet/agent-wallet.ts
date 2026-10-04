@@ -953,6 +953,45 @@ export class AgentWallet {
     return this.#xrplSigner.signTransaction(request);
   }
 
+  /**
+   * Record that this grant is about to reach the signer.
+   *
+   * `runtime.reconcile()` releases an EVM reservation only when it carries
+   * neither this mark nor a signed transaction, because only then is it
+   * certain that no signature exists anywhere (T5).
+   */
+  async markSigning(grant: AuthorizationGrant): Promise<void> {
+    this.assertGrantKnown(grant);
+    for (const id of [grant.spendId, grant.nativeSpendId]) {
+      if (!id) continue;
+      await this.store.updateSpendState(id, 'reserved', {
+        meta: { signingStartedAt: this.clock.nowIso() },
+      });
+    }
+  }
+
+  /**
+   * Persist a signed EVM transaction before it is broadcast.
+   *
+   * Without this, a crash between signing and hearing back from the node left
+   * a reservation with no hash, which no restart could ever resolve (T5). The
+   * raw bytes let reconciliation rebroadcast the same signature instead of
+   * ever signing a second time.
+   */
+  async markSigned(
+    grant: AuthorizationGrant,
+    signed: { hash: string; raw: string; nonce: number; from: string; chainId: number },
+  ): Promise<void> {
+    this.assertGrantKnown(grant);
+    for (const id of [grant.spendId, grant.nativeSpendId]) {
+      if (!id) continue;
+      await this.store.updateSpendState(id, 'reserved', {
+        txHash: signed.hash,
+        meta: { signedTransaction: { ...signed } },
+      });
+    }
+  }
+
   /** Mark the reservation as submitted once a transaction is broadcast. */
   async markSubmitted(grant: AuthorizationGrant, transactionHash?: string): Promise<void> {
     this.assertGrantKnown(grant);
