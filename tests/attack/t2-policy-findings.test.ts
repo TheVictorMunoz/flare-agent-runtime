@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeAction, normalizeContractCall } from '../../src/actions/normalize.js';
 import { PolicyDeniedError } from '../../src/core/errors.js';
+import { computeUsd } from '../../src/policy/price.js';
 import { parsePolicy } from '../../src/policy/schema.js';
 import { createFlareAgentRuntime } from '../../src/runtime.js';
 import { BOB, USDT0, basePolicy, buildHarness } from '../helpers.js';
@@ -464,5 +465,35 @@ describe('T2-09: method allowlist and letter case', () => {
       }),
     );
     expect((await wallet.evaluate(call('deposit'))).decision).toBe('ALLOW');
+  });
+});
+
+describe('T2-10: sub-micro-dollar values against a USD cap', () => {
+  it('denies one wei of a priced coin under perTransactionUsd: "0"', async () => {
+    const { wallet } = buildHarness(basePolicy({ spending: { perTransactionUsd: '0' } }));
+    const evaluation = await wallet.evaluate(
+      normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' }),
+    );
+    expect(evaluation.usdAmount).toBe('0.000001');
+    expect(evaluation.decision).toBe('DENY');
+  });
+
+  it('denies $1 plus one wei under a $1 cap', async () => {
+    const { wallet } = buildHarness(basePolicy({ spending: { perTransactionUsd: '1' } }));
+    const evaluation = await wallet.evaluate(
+      normalizeAction({
+        type: 'native_transfer',
+        network: 'coston2',
+        recipient: BOB,
+        amount: '1000000000000000001',
+      }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+  });
+
+  it('keeps exact values exact', () => {
+    expect(computeUsd('1500000', 6, 10n ** 18n, 18)).toBe('1.5');
+    expect(computeUsd('0', 18, 10n ** 18n, 18)).toBe('0');
+    expect(computeUsd('1', 18, 10n ** 18n, 18)).toBe('0.000001');
   });
 });

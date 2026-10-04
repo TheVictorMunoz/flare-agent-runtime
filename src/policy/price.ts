@@ -40,8 +40,12 @@ export function computeUsd(
   // value = amount * price / (10^decimals * 10^priceScale)
   const numerator = amount * unitPriceScaled;
   const denominator = 10n ** BigInt(decimals) * 10n ** BigInt(priceScale);
-  // Render with 6 decimal places, truncating toward zero.
-  const micros = (numerator * 1_000_000n) / denominator;
+  // Render with 6 decimal places, rounding up. Every consumer compares this
+  // against a ceiling, so a value must never be reported below what it is:
+  // truncating let $1.0000004 pass a $1 cap and any non-zero value pass a $0
+  // cap (T2-10).
+  const scaled = numerator * 1_000_000n;
+  const micros = (scaled + denominator - 1n) / denominator;
   const whole = micros / 1_000_000n;
   const fraction = (micros % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
   return fraction ? `${whole}.${fraction}` : `${whole}`;
