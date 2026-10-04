@@ -275,15 +275,21 @@ export const policySchema = z
         requireForActionTypes: z.array(z.string().min(1)).default([]),
         /** How long a created approval stays valid. */
         expiryMinutes: z.number().int().positive().default(30),
-        /** Require approval when no USD price could be resolved. */
-        requireWhenUnpriced: z.boolean().default(false),
+        /**
+         * With `requiredAboveUsd` set, require approval when no USD price could
+         * be resolved. Defaults to true: an action whose value is unknown cannot
+         * be shown to sit under the threshold. Before T2-05 it defaulted to
+         * false, so a threshold the owner wrote silently waved through every
+         * unpriced action. Set it to false explicitly to accept that.
+         */
+        requireWhenUnpriced: z.boolean().default(true),
       })
       .strict()
       .default({
         requiredAboveUnits: {},
         requireForActionTypes: [],
         expiryMinutes: 30,
-        requireWhenUnpriced: false,
+        requireWhenUnpriced: true,
       }),
 
     simulation: z

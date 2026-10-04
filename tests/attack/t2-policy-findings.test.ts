@@ -298,3 +298,32 @@ describe('T2-04: x402 payment on a chain outside networks', () => {
     expect((await wallet.evaluate(payment('eip155:114', 114, 'coston2'))).decision).toBe('ALLOW');
   });
 });
+
+describe('T2-05: approval.requiredAboveUsd and an unpriced action', () => {
+  const unpriced = normalizeAction({
+    type: 'native_transfer',
+    network: 'coston2',
+    recipient: BOB,
+    amount: '1000000000000000000000000',
+  });
+
+  it('requires a human when the threshold is set and requireWhenUnpriced is omitted', async () => {
+    const { wallet, evmSigner } = buildHarness(
+      basePolicy({ approval: { requiredAboveUsd: '10' } }),
+      { prices: {} },
+    );
+    const evaluation = await wallet.evaluate(unpriced);
+    expect(evaluation.decision).toBe('REQUIRE_APPROVAL');
+    expect(evaluation.approvalReasons.join(' ')).toContain('no USD price');
+    await expect(wallet.authorize(unpriced)).rejects.toThrow(/approval/i);
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
+  it('honours an explicit requireWhenUnpriced: false', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({ approval: { requiredAboveUsd: '10', requireWhenUnpriced: false } }),
+      { prices: {} },
+    );
+    expect((await wallet.evaluate(unpriced)).decision).toBe('ALLOW');
+  });
+});

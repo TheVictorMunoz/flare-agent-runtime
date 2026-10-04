@@ -100,7 +100,8 @@ approval:
   requiredAboveUnits: {}
   requireForActionTypes: []
   expiryMinutes: 30
-  requireWhenUnpriced: false
+  # Unpriced value cannot be shown to sit under requiredAboveUsd, so ask a human.
+  requireWhenUnpriced: true
 
 simulation:
   requireForEvmWrites: true
