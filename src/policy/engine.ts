@@ -20,6 +20,21 @@ import type { Policy } from './schema.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * ERC-20 entry points that move or grant tokens.
+ *
+ * A `contract_call` is valued by the native coin it attaches, so the same
+ * calldata sent as a raw call would move tokens with no asset, recipient or
+ * spending rule applied (T2-01). These must go through `token_transfer` and
+ * `token_approve`, which value the token itself.
+ */
+const ERC20_VALUE_SELECTORS: ReadonlyMap<string, string> = new Map([
+  ['0xa9059cbb', 'transfer(address,uint256)'],
+  ['0x095ea7b3', 'approve(address,uint256)'],
+  ['0x23b872dd', 'transferFrom(address,address,uint256)'],
+  ['0x39509351', 'increaseAllowance(address,uint256)'],
+]);
+
 export interface SimulationSummary {
   ok: boolean;
   gasEstimate?: string;
@@ -351,6 +366,14 @@ export class PolicyEngine {
         signature = action.signature;
         selector = action.selector;
         undecodable = action.undecodable === true;
+        {
+          const erc20 = ERC20_VALUE_SELECTORS.get(lower(action.selector));
+          if (erc20) {
+            reasons.push(
+              `contract_call carries ERC-20 ${erc20} calldata; send it as token_transfer or token_approve so asset, recipient and spending limits apply`,
+            );
+          }
+        }
         break;
       case 'vault_deposit':
       case 'vault_withdraw':
