@@ -260,3 +260,41 @@ describe('T2-03: unit-limit keys that parse but never match', () => {
     ).toThrow(/duplicates key/);
   });
 });
+
+describe('T2-04: x402 payment on a chain outside networks', () => {
+  const payment = (caip2: string, chainId: number, network: 'coston2' | 'unknown') => ({
+    type: 'x402_payment' as const,
+    domain: 'http' as const,
+    caip2: caip2 as `${string}:${string}`,
+    chainId,
+    network,
+    scheme: 'exact',
+    token: USDT0,
+    amount: '1000',
+    payTo: BOB,
+    endpoint: 'https://pay.example.com/r',
+    domainName: 'pay.example.com',
+    validUntil: Math.floor(Date.parse('2026-08-10T12:00:00Z') / 1000) + 60,
+    eip712Name: 'USD₮0',
+    eip712Version: '1',
+  });
+
+  it('denies a Base payment under networks: [coston2] and no x402.allowedNetworks', async () => {
+    const { wallet, evmSigner } = buildHarness(basePolicy());
+    const action = payment('eip155:8453', 8453, 'unknown');
+    const evaluation = await wallet.evaluate(action);
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('not a policy network');
+    await expect(wallet.authorize(action)).rejects.toBeInstanceOf(PolicyDeniedError);
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
+  it('allows it once the owner lists the chain, and still allows a policy network', async () => {
+    const listed = buildHarness(basePolicy({ x402: { allowedNetworks: ['eip155:8453'] } }));
+    expect((await listed.wallet.evaluate(payment('eip155:8453', 8453, 'unknown'))).decision).toBe(
+      'ALLOW',
+    );
+    const { wallet } = buildHarness(basePolicy());
+    expect((await wallet.evaluate(payment('eip155:114', 114, 'coston2'))).decision).toBe('ALLOW');
+  });
+});

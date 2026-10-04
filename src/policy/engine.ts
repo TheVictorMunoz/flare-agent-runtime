@@ -282,6 +282,13 @@ export class PolicyEngine {
       const allowed = this.policy.x402.allowedNetworks;
       if (allowed.length > 0 && !matchesList(action.caip2, allowed)) {
         reasons.push(`x402 network ${action.caip2} is not in x402.allowedNetworks`);
+      } else if (action.network === 'unknown' && !matchesList(action.caip2, allowed)) {
+        // `networks` is the set the agent may touch at all, and it can only name
+        // Flare chains. A chain outside it needs the owner to list it by CAIP-2
+        // in x402.allowedNetworks; an empty list is not that opt-in (T2-04).
+        reasons.push(
+          `x402 network ${action.caip2} is not a policy network; list it in x402.allowedNetworks to allow it`,
+        );
       }
       // When the challenge lands on a known Flare chain, the global network
       // allowlist applies too.
