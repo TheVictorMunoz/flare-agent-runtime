@@ -221,7 +221,14 @@ export class ApprovalManager {
     }
 
     const consumedAt = this.clock.nowIso();
-    await this.store.updateApproval(id, { status: 'consumed', consumedAt });
+    // Conditional transition: the checks above ran on a read that a concurrent
+    // redemption may already have acted on (T8-4).
+    if (!(await this.store.consumeApproval(id, consumedAt))) {
+      throw new ApprovalMismatchError(`Approval ${id} has already been used`, {
+        approvalId: id,
+        status: 'consumed',
+      });
+    }
     return { ...record, status: 'consumed', consumedAt };
   }
 

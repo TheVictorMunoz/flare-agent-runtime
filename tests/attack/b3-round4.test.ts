@@ -7,7 +7,12 @@
  * regression tests. Ids match the attempts table in `docs/battle/T8.md`.
  */
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { FixedClock } from '../../src/core/clock.js';
+import { openStore } from '../../src/persistence/index.js';
 import { encodeFunctionData, parseAbi, toFunctionSelector } from 'viem';
 import { normalizeAction } from '../../src/actions/normalize.js';
 import { actionHash } from '../../src/actions/hash.js';
@@ -320,6 +325,36 @@ describe('T8 / grant reuse and races', () => {
       wallet.authorize(action, { approvalId: approvalId as string }),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('A41: the SQLite store consumes an approval at most once under concurrent redemption', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'far-t8-'));
+    const clock = new FixedClock(Date.parse('2026-08-10T12:00:00Z'));
+    const store = await openStore(
+      { kind: 'sqlite', path: join(dir, 'runtime.db') },
+      { clock, logger: silentLogger },
+    );
+    try {
+      await store.createApproval({
+        id: 'apr_t8',
+        actionHash: `0x${'aa'.repeat(32)}` as Hex,
+        actionType: 'native_transfer',
+        action: {},
+        status: 'approved',
+        reasons: [],
+        createdAt: clock.nowIso(),
+        expiresAt: '2026-08-10T13:00:00.000Z',
+        summary: {},
+      });
+      const outcomes = await Promise.all([
+        store.consumeApproval('apr_t8', clock.nowIso()),
+        store.consumeApproval('apr_t8', clock.nowIso()),
+      ]);
+      expect(outcomes.filter(Boolean)).toHaveLength(1);
+    } finally {
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('A11: a grant signs once, sequentially', async () => {

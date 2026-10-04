@@ -149,6 +149,14 @@ export class MemoryStore implements Store {
     this.approvals.set(id, { ...record, ...clone(patch) });
   }
 
+  async consumeApproval(id: string, consumedAt: string): Promise<boolean> {
+    // Synchronous check-and-set: no await between the status read and the write.
+    const record = this.approvals.get(id);
+    if (!record || record.status !== 'approved') return false;
+    this.approvals.set(id, { ...record, status: 'consumed', consumedAt });
+    return true;
+  }
+
   async listApprovals(
     filter: { status?: ApprovalRecord['status'] } = {},
   ): Promise<ApprovalRecord[]> {

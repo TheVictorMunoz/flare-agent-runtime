@@ -179,6 +179,14 @@ export interface Store {
   createApproval(record: ApprovalRecord): Promise<void>;
   getApproval(id: string): Promise<ApprovalRecord | undefined>;
   updateApproval(id: string, patch: Partial<ApprovalRecord>): Promise<void>;
+  /**
+   * Atomically move an approval from `approved` to `consumed`.
+   *
+   * Returns false when the record is not currently `approved`, so of two
+   * concurrent redemptions exactly one succeeds. A read followed by an
+   * unconditional update let both succeed (T8-4).
+   */
+  consumeApproval(id: string, consumedAt: string): Promise<boolean>;
   listApprovals(filter?: { status?: ApprovalRecord['status'] }): Promise<ApprovalRecord[]>;
   findPendingApprovalByActionHash(actionHash: Hex): Promise<ApprovalRecord | undefined>;
 
