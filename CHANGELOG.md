@@ -32,6 +32,20 @@ upgrading; nothing else in a release can widen your agent's authority.
   first version of `reconcile()` that released a record whose nonce was spent
   but whose receipt the RPC withheld, which let a replay pay a second time on
   Coston2. That branch now stays open.
+- **An x402 server could answer 400 after a payment was signed and still get
+  paid twice.** A 4xx other than 409 was taken as proof that nothing settled:
+  the payment was marked failed, the hold released, and a retry for the same
+  obligation signed a fresh authorization. The first one stays valid on chain
+  until `validBefore`, so a server could reject the request, submit that
+  authorization anyway, and collect the retry too. Battle test T4 reproduced it
+  with a real socket. Every non-2xx answer after signing, 4xx and 402 included,
+  now raises `X402ReconciliationRequiredError` and keeps the hold.
+  `x402.reconcile()` (also run by `flare-agent reconcile`) settles held payments
+  by reading EIP-3009 `authorizationState` on the token. It releases only an
+  authorization that is unused on chain and already expired, the one state in
+  which releasing is provably safe. A facilitator's `success` is also checked
+  against the chain when it can be read, and recorded as `unknown` rather than
+  `settled` when the chain disagrees.
 - **Choosing the in-memory store now logs a warning.** `openStore({ kind:
   'memory' })` previously gave no sign that cumulative limits hold only within
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its

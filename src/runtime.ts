@@ -24,7 +24,13 @@ import { createLogger, silentLogger, type Logger } from './core/logger.js';
 import type { Address, Hex, JsonObject } from './core/types.js';
 import { FAssets } from './fassets/index.js';
 import { FccAdapter, createFccTool, type FccAdapterOptions } from './fcc/adapter.js';
-import { isFlareNetworkName, networkConfig, type FlareNetworkName } from './flare/chains.js';
+import { createPublicClient, http, parseAbi } from 'viem';
+import {
+  FLARE_NETWORKS,
+  isFlareNetworkName,
+  networkConfig,
+  type FlareNetworkName,
+} from './flare/chains.js';
 import { FlareClient } from './flare/client.js';
 import { FlareExecutor, type EvmExecutionResult } from './flare/executor.js';
 import { DEFAULT_FTSO_FEEDS } from './flare/ftso.js';
@@ -63,6 +69,11 @@ import { AgentWallet, type AuthorizationGrant } from './wallet/agent-wallet.js';
 import { WorkflowEngine } from './workflow/engine.js';
 import { X402Client } from './x402/client.js';
 import { XrplClient, type XrplNetwork } from './xrpl/client.js';
+
+/** EIP-3009 view: true once `(authorizer, nonce)` has been used on chain. */
+const EIP3009_STATE_ABI = parseAbi([
+  'function authorizationState(address authorizer, bytes32 nonce) view returns (bool)',
+]);
 
 /** What `runtime.reconcile()` did with one open spend record. */
 export interface ReconcileOutcome {
@@ -831,6 +842,22 @@ export async function createFlareAgentRuntime(
       if (chainId !== flare.chainId) return undefined;
       const balance = await flare.getTokenBalance(token, owner);
       return { raw: balance.raw, decimals: balance.decimals, symbol: balance.symbol };
+    },
+    // Any Flare-family chain can be read, not only the runtime's own: an x402
+    // payment on Flare mainnet must be reconcilable from a Coston2 runtime.
+    readAuthorizationState: async (chainId, token, authorizer, nonce) => {
+      const config = Object.values(FLARE_NETWORKS).find((n) => n.chainId === chainId);
+      if (!config) return undefined;
+      const reader =
+        chainId === flare.chainId
+          ? flare.publicClient
+          : createPublicClient({ chain: config.chain, transport: http(config.defaultRpcUrl) });
+      return (await reader.readContract({
+        address: token,
+        abi: EIP3009_STATE_ABI,
+        functionName: 'authorizationState',
+        args: [authorizer, nonce],
+      })) as boolean;
     },
   });
 

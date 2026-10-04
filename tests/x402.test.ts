@@ -430,7 +430,12 @@ describe('x402: never pay twice', () => {
     expect(evmSigner.typedDataCalls).toHaveLength(1);
   });
 
-  it('releases the hold on a 4xx rejection so budget is not consumed', async () => {
+  it('holds the budget on a 4xx after signing, because the authorization can still settle', async () => {
+    // This test used to assert that a 400 released the hold. The signed
+    // authorization stays valid on chain until validBefore, so a server can
+    // reject the request and still submit it; a release let a retry sign a
+    // second payment (battle test T4). Only reconcile() against the chain
+    // releases it now.
     let call = 0;
     const fetchImpl = vi.fn(async () => {
       call += 1;
@@ -440,12 +445,13 @@ describe('x402: never pay twice', () => {
 
     const { client, store } = buildClient(x402Policy(), fetchImpl as unknown as typeof fetch);
 
-    const result = await client.fetch(ENDPOINT, { method: 'POST', body: {} });
-    expect(result.response.status).toBe(400);
+    await expect(client.fetch(ENDPOINT, { method: 'POST', body: {} })).rejects.toBeInstanceOf(
+      X402ReconciliationRequiredError,
+    );
 
     const payments = await store.listX402Payments();
-    expect(payments[0]?.status).toBe('failed');
+    expect(payments[0]?.status).toBe('unknown');
     const spend = await store.listSpend();
-    expect(spend[0]?.state).toBe('released');
+    expect(spend[0]?.state).not.toBe('released');
   });
 });

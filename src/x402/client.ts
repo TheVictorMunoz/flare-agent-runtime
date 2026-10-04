@@ -148,6 +148,27 @@ export interface X402ClientOptions {
     token: Address,
     owner: Address,
   ) => Promise<{ raw: string; decimals: number; symbol: string } | undefined>;
+  /**
+   * Reads EIP-3009 `authorizationState(authorizer, nonce)` on the token, which
+   * is true once that authorization has been used on chain. It is the only
+   * source that can say whether a signed payment settled: a facilitator's
+   * answer cannot, in either direction (T4). Returns undefined when the chain
+   * cannot be read.
+   */
+  readAuthorizationState?: (
+    chainId: number,
+    token: Address,
+    authorizer: Address,
+    nonce: Hex,
+  ) => Promise<boolean | undefined>;
+}
+
+/** What `X402Client.reconcile()` concluded for one open payment. */
+export interface X402ReconcileOutcome {
+  paymentId: string;
+  idempotencyKey: string;
+  outcome: 'settled' | 'expired_unused' | 'pending' | 'unknown';
+  detail: string;
 }
 
 /**
@@ -188,6 +209,7 @@ export class X402Client {
   private readonly urlPolicy: UrlPolicy;
   private readonly resolveDns: DnsResolver | undefined;
   private readonly readTokenBalance: X402ClientOptions['readTokenBalance'];
+  private readonly readAuthorizationState: X402ClientOptions['readAuthorizationState'];
   private readonly signatureComponents: 'include' | 'omit';
 
   constructor(options: X402ClientOptions) {
@@ -199,6 +221,7 @@ export class X402Client {
     this.urlPolicy = options.urlPolicy ?? DEFAULT_URL_POLICY;
     this.resolveDns = options.resolveDns;
     this.readTokenBalance = options.readTokenBalance;
+    this.readAuthorizationState = options.readAuthorizationState;
     this.signatureComponents = options.signatureComponents ?? 'include';
   }
 
@@ -513,30 +536,29 @@ export class X402Client {
 
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      // A 4xx that is not 409 means the server rejected the authorization
-      // outright, so nothing settled and the hold can be released. A 5xx is
-      // ambiguous and must be reconciled.
-      if (response.status >= 500) {
-        await this.store.updateX402Payment(record.id, { status: 'unknown' });
-        await this.wallet.settle(grant, {
-          status: 'needs_reconciliation',
-          x402: { paymentId: record.id, nonce: record.nonce },
-        });
-        throw new X402ReconciliationRequiredError(
-          `The service returned HTTP ${response.status} after the authorization was signed. Settlement state is unknown; reconcile payment ${record.id} before retrying.`,
-          { paymentId: record.id, nonce: record.nonce, status: response.status },
-        );
-      }
+      // Every non-2xx answer after signing is ambiguous, 4xx included. The
+      // signed authorization stays valid on chain until validBefore, so a
+      // server can reject the request and still submit it. Treating a 400 as
+      // "nothing settled" let a retry sign a second payment (T4). Only the
+      // chain can release this hold: see `reconcile()`.
       await this.store.updateX402Payment(record.id, {
-        status: 'failed',
-        meta: { body: body.slice(0, 500) },
+        status: 'unknown',
+        meta: { httpStatus: response.status, body: body.slice(0, 500) },
       });
       await this.wallet.settle(grant, {
-        status: 'failed',
+        status: 'needs_reconciliation',
         error: { status: response.status, body: body.slice(0, 500) },
         x402: { paymentId: record.id, nonce: record.nonce },
       });
-      return { response, data: body };
+      throw new X402ReconciliationRequiredError(
+        `The service returned HTTP ${response.status} after the authorization was signed. The authorization stays valid until ${record.validUntil}, so it may still settle; reconcile payment ${record.id} before retrying.`,
+        {
+          paymentId: record.id,
+          nonce: record.nonce,
+          status: response.status,
+          body: body.slice(0, 500),
+        },
+      );
     }
 
     let settle: X402SettleResponse | undefined;
@@ -549,8 +571,22 @@ export class X402Client {
     const verifierUrl =
       settle?.verifierUrl ?? (settle?.extra?.['verifierUrl'] as string | undefined);
 
+    // A facilitator's success is a claim. When the chain can be read, the
+    // payment is settled only if the authorization was actually used (T4).
+    const onChain =
+      settle?.success && this.readAuthorizationState
+        ? await this.readAuthorizationState(
+            action.chainId,
+            action.token,
+            (await this.wallet.evmAddress()) as Address,
+            record.nonce as Hex,
+          ).catch(() => undefined)
+        : undefined;
+    const settled = Boolean(settle?.success) && onChain !== false;
+
     await this.store.updateX402Payment(record.id, {
-      status: settle?.success ? 'settled' : 'unknown',
+      status: settled ? 'settled' : 'unknown',
+      ...(onChain === false ? { meta: { unconfirmedSuccess: true } } : {}),
       ...(settle?.transaction ? { transactionHash: settle.transaction } : {}),
       ...(settle?.payer ? { payer: settle.payer } : {}),
       ...(receiptId ? { receiptId } : {}),
@@ -578,7 +614,7 @@ export class X402Client {
     };
 
     await this.wallet.settle(grant, {
-      status: settle?.success ? 'confirmed' : 'needs_reconciliation',
+      status: settled ? 'confirmed' : 'needs_reconciliation',
       ...(settle?.transaction ? { transactionHash: settle.transaction } : {}),
       x402: payment as unknown as JsonObject,
     });
@@ -595,6 +631,68 @@ export class X402Client {
       ...(receiptId ? { evidence: { receiptId, receiptUrl, verifierUrl } as JsonObject } : {}),
       data: await this.decodeBody(response),
     };
+  }
+
+  /**
+   * Settle x402 payments whose outcome was left open, by asking the chain.
+   *
+   * - authorization used on chain: `settled`, and the spend is confirmed;
+   * - unused and past `validBefore`: it can never settle now, so the payment
+   *   is `failed` and the hold is released. This is the only state in which
+   *   releasing is provably safe;
+   * - unused and still valid: `pending`, left as it is;
+   * - chain unreadable: `unknown`, left as it is.
+   */
+  async reconcile(): Promise<X402ReconcileOutcome[]> {
+    const outcomes: X402ReconcileOutcome[] = [];
+    const payer = (await this.wallet.evmAddress()) as Address | undefined;
+    const open = (await this.store.listX402Payments(10_000)).filter((payment) =>
+      ['signed', 'submitted', 'unknown'].includes(payment.status),
+    );
+    for (const payment of open) {
+      const base = { paymentId: payment.id, idempotencyKey: payment.idempotencyKey };
+      const chainId = Number(payment.network.split(':')[1]);
+      const used =
+        payer && this.readAuthorizationState && Number.isInteger(chainId)
+          ? await this.readAuthorizationState(
+              chainId,
+              payment.token as Address,
+              payer,
+              payment.nonce as Hex,
+            ).catch(() => undefined)
+          : undefined;
+      const spend = await this.store.findSpendByIdempotencyKey(payment.idempotencyKey);
+
+      if (used === undefined) {
+        outcomes.push({ ...base, outcome: 'unknown', detail: 'authorization state unreadable' });
+      } else if (used) {
+        await this.store.updateX402Payment(payment.id, { status: 'settled' });
+        if (spend) await this.store.updateSpendState(spend.id, 'confirmed');
+        outcomes.push({ ...base, outcome: 'settled', detail: 'authorization used on chain' });
+      } else if (this.clock.nowSeconds() > payment.validUntil) {
+        await this.store.updateX402Payment(payment.id, {
+          status: 'failed',
+          meta: { reconciledAt: this.clock.nowIso(), reason: 'expired unused' },
+        });
+        if (spend) {
+          await this.store.updateSpendState(spend.id, 'released', {
+            meta: { releaseReason: 'x402 authorization expired unused' },
+          });
+        }
+        outcomes.push({
+          ...base,
+          outcome: 'expired_unused',
+          detail: `unused on chain and expired at ${payment.validUntil}`,
+        });
+      } else {
+        outcomes.push({
+          ...base,
+          outcome: 'pending',
+          detail: `unused on chain but valid until ${payment.validUntil}`,
+        });
+      }
+    }
+    return outcomes;
   }
 
   private async decodeBody(response: Response): Promise<unknown> {
