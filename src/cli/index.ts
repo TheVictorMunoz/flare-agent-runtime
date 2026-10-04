@@ -10,7 +10,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { describeError } from '../core/errors.js';
+import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
@@ -553,7 +553,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return withRuntime(flags, head, async (runtime) => {
           if (sub === 'show') {
             if (!id) throw new Error('Usage: flare-agent workflows show <id>');
-            print(await runtime.workflows.get(id), true);
+            const workflow = await runtime.workflows.get(id);
+            // Printed `undefined` and exited 0 before T7-F4.
+            if (!workflow) throw new NotFoundError(`No workflow with id ${id}`, { id });
+            print(workflow, true);
             return 0;
           }
           const status = flagString(flags, 'status') as
