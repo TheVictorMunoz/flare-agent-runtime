@@ -39,17 +39,76 @@ export function decodeBase64Json<T>(header: string, what: string): T {
   }
 }
 
+/**
+ * Deepest nesting a PAYMENT-REQUIRED document may have.
+ *
+ * The protocol's own shapes are at most four levels deep. The bound exists
+ * because parts of the challenge (`resource`, `extensions`, the selected option)
+ * are re-encoded into the PAYMENT-SIGNATURE header after the authorization is
+ * signed, and `JSON.stringify` overflows the stack on deep input: before T7-F2 a
+ * challenge nested a few thousand levels deep was signed and then crashed with a
+ * RangeError.
+ */
+export const MAX_CHALLENGE_DEPTH = 32;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Iterative, so measuring the depth cannot itself overflow. */
+function exceedsDepth(value: unknown, limit: number): boolean {
+  const stack: [unknown, number][] = [[value, 0]];
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop() as [unknown, number];
+    if (typeof node !== 'object' || node === null) continue;
+    if (depth >= limit) return true;
+    for (const child of Object.values(node as Record<string, unknown>)) {
+      if (typeof child === 'object' && child !== null) stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
+
 export function decodePaymentRequiredHeader(header: string): X402PaymentRequired {
-  const decoded = decodeBase64Json<X402PaymentRequired>(header, 'PAYMENT-REQUIRED');
-  if (typeof decoded.x402Version !== 'number' || !Array.isArray(decoded.accepts)) {
+  const decoded = decodeBase64Json<unknown>(header, 'PAYMENT-REQUIRED');
+  // A `null`, array or scalar body used to reach property reads and throw a
+  // TypeError rather than a challenge error (T7-F2).
+  if (!isPlainObject(decoded)) {
+    throw new X402ChallengeInvalidError('PAYMENT-REQUIRED is not a JSON object');
+  }
+  if (typeof decoded['x402Version'] !== 'number' || !Array.isArray(decoded['accepts'])) {
     throw new X402ChallengeInvalidError('PAYMENT-REQUIRED is missing x402Version or accepts', {
       received: Object.keys(decoded).join(','),
     });
   }
-  if (decoded.accepts.length === 0) {
+  const accepts = decoded['accepts'] as unknown[];
+  if (accepts.length === 0) {
     throw new X402ChallengeInvalidError('PAYMENT-REQUIRED offered no payment options');
   }
-  return decoded;
+  if (!accepts.every(isPlainObject)) {
+    throw new X402ChallengeInvalidError(
+      'PAYMENT-REQUIRED lists a payment option that is not an object',
+    );
+  }
+  const resource = decoded['resource'];
+  if (
+    resource !== undefined &&
+    (!isPlainObject(resource) ||
+      (resource['url'] !== undefined && typeof resource['url'] !== 'string'))
+  ) {
+    throw new X402ChallengeInvalidError(
+      'PAYMENT-REQUIRED resource is not an object with a string url',
+    );
+  }
+  if (decoded['extensions'] !== undefined && !isPlainObject(decoded['extensions'])) {
+    throw new X402ChallengeInvalidError('PAYMENT-REQUIRED extensions is not an object');
+  }
+  if (exceedsDepth(decoded, MAX_CHALLENGE_DEPTH)) {
+    throw new X402ChallengeInvalidError(
+      `PAYMENT-REQUIRED is nested more than ${MAX_CHALLENGE_DEPTH} levels deep`,
+    );
+  }
+  return decoded as unknown as X402PaymentRequired;
 }
 
 export function encodePaymentSignatureHeader(payload: X402PaymentPayload): string {

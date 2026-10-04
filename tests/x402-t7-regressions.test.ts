@@ -149,3 +149,67 @@ describe('T7-F1: the signed chain is the chain policy evaluated', () => {
     ).toThrow(/eip155/);
   });
 });
+
+describe('T7-F2: hostile challenge shapes are refused as challenge errors, never crashes', () => {
+  const deep = (depth: number) => `${'['.repeat(depth)}1${']'.repeat(depth)}`;
+  const valid = JSON.stringify(option());
+
+  it.each([
+    ['a null body', 'null'],
+    ['an array body', '[]'],
+    ['a null option', body([null])],
+    ['a scalar option', body([1])],
+    ['an array network', body([option({ network: ['eip155:114'] })])],
+    ['a non-string resource url', body([option()], { resource: { url: { a: 1 } } })],
+    ['a scalar resource', body([option()], { resource: 'x' })],
+    ['an array extensions', body([option()], { extensions: [] })],
+    ['an object whose toString is a string', body([option({ scheme: { toString: 'x' } })])],
+    ['an asset whose toString is a string', body([option({ asset: { toString: 'x' } })])],
+  ])('%s', async (_name, raw) => {
+    const result = await pay(raw);
+    expect(result.error).toBeInstanceOf(X402ChallengeInvalidError);
+    expect(result.signer.signCallCount).toBe(0);
+    expect(result.records).toHaveLength(0);
+  });
+
+  it('refuses deeply nested extensions before signing, not after', async () => {
+    const result = await pay(
+      `{"x402Version":2,"accepts":[${valid}],"extensions":{"d":${deep(20_000)}}}`,
+    );
+    expect(result.error).toBeInstanceOf(X402ChallengeInvalidError);
+    expect(result.signer.signCallCount).toBe(0);
+    expect(result.records).toHaveLength(0);
+  });
+
+  it('refuses a deeply nested resource before signing', async () => {
+    const result = await pay(
+      `{"x402Version":2,"accepts":[${valid}],"resource":{"url":"${ENDPOINT}","tags":${deep(5_000)}}}`,
+    );
+    expect(result.error).toBeInstanceOf(X402ChallengeInvalidError);
+    expect(result.signer.signCallCount).toBe(0);
+  });
+
+  it.each([
+    ['a fractional maxTimeoutSeconds', { maxTimeoutSeconds: 0.5 }],
+    ['a string maxTimeoutSeconds', { maxTimeoutSeconds: '300' }],
+    ['a numeric amount', { amount: 1000 }],
+    ['an array amount', { amount: ['1000'] }],
+    ['a leading-zero amount', { amount: '00001000' }],
+    ['an amount past uint256', { amount: String(2n ** 256n) }],
+    ['a 400-digit amount', { amount: '9'.repeat(400) }],
+    ['a null extra', { extra: null }],
+  ])('refuses %s before policy, leaving no payment row', async (_name, overrides) => {
+    const result = await pay(body([option(overrides)]));
+    expect(result.error).toBeInstanceOf(X402ChallengeInvalidError);
+    expect(result.signer.signCallCount).toBe(0);
+    expect(result.records).toHaveLength(0);
+  });
+
+  it('still accepts the largest uint256 amount as a structurally valid challenge', () => {
+    expect(() =>
+      validateRequirements(
+        option({ amount: String(2n ** 256n - 1n) }) as unknown as X402PaymentRequirements,
+      ),
+    ).not.toThrow();
+  });
+});

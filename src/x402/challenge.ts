@@ -50,6 +50,19 @@ export function eip155ChainId(network: unknown): number | undefined {
   return Number.isSafeInteger(chainId) ? chainId : undefined;
 }
 
+/**
+ * Render an untrusted field for an error message without invoking it.
+ *
+ * Interpolating a decoded object calls its `toString`, and JSON can set that to
+ * a string, which turns an error message into a TypeError (T7-F2).
+ */
+function printable(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null) return 'null';
+  return Array.isArray(value) ? '[array]' : `[${typeof value}]`;
+}
+
 /** Pick the option the caller is willing to pay, or explain why none fit. */
 export function selectPaymentOption(
   challenge: X402PaymentRequired,
@@ -59,7 +72,7 @@ export function selectPaymentOption(
   const candidates = challenge.accepts.filter((entry) => entry.scheme === scheme);
   if (candidates.length === 0) {
     throw new X402ChallengeInvalidError(
-      `Server offered no "${scheme}" payment option (offered: ${challenge.accepts.map((entry) => `${entry.scheme}/${entry.network}`).join(', ')})`,
+      `Server offered no "${scheme}" payment option (offered: ${challenge.accepts.map((entry) => `${printable(entry.scheme)}/${printable(entry.network)}`).join(', ')})`,
       { scheme },
     );
   }
@@ -69,7 +82,7 @@ export function selectPaymentOption(
     const byNetwork = filtered.filter((entry) => entry.network === options.preferNetwork);
     if (byNetwork.length === 0) {
       throw new X402ChallengeInvalidError(
-        `Server offered no payment option on ${options.preferNetwork} (offered: ${candidates.map((entry) => entry.network).join(', ')})`,
+        `Server offered no payment option on ${options.preferNetwork} (offered: ${candidates.map((entry) => printable(entry.network)).join(', ')})`,
         { preferNetwork: options.preferNetwork },
       );
     }
@@ -77,7 +90,9 @@ export function selectPaymentOption(
   }
   if (options.preferAsset) {
     const byAsset = filtered.filter(
-      (entry) => entry.asset.toLowerCase() === options.preferAsset?.toLowerCase(),
+      (entry) =>
+        typeof entry.asset === 'string' &&
+        entry.asset.toLowerCase() === options.preferAsset?.toLowerCase(),
     );
     if (byAsset.length === 0) {
       throw new X402ChallengeInvalidError(
@@ -95,8 +110,23 @@ export function selectPaymentOption(
   return selected;
 }
 
+/** 2^256 - 1: the largest `value` an EIP-3009 authorization can carry. */
+const MAX_UINT256 = (1n << 256n) - 1n;
+
 /** Structural validation of a single option. */
 export function validateRequirements(option: X402PaymentRequirements): void {
+  // The option is decoded from untrusted JSON, so its declared types are a
+  // claim, not a fact. A regex test coerces its argument to a string, which let
+  // `["eip155:114"]` and `[1000]` through and then crashed or reached the
+  // signer boundary with a value of the wrong type (T7-F2).
+  for (const field of ['scheme', 'network', 'asset', 'amount', 'payTo'] as const) {
+    if (typeof option[field] !== 'string') {
+      throw new X402ChallengeInvalidError(`Payment option ${field} is not a string`, {
+        field,
+        type: Array.isArray(option[field]) ? 'array' : typeof option[field],
+      });
+    }
+  }
   // The chain id signed into the EIP-712 domain is read from this string, so it
   // must be one the policy engine reads the same way. Before T7-F1 any
   // `namespace:reference` passed and the chain id was `parseInt` of the
@@ -130,14 +160,36 @@ export function validateRequirements(option: X402PaymentRequirements): void {
   if (BigInt(option.amount) === 0n) {
     throw new X402ChallengeInvalidError('Payment option amount is zero');
   }
+  // The amount policy evaluates is the string; the amount signed is its BigInt.
+  // They are only the same number written the same way when the string is
+  // canonical, and a value past uint256 cannot be signed at all.
+  if (option.amount.length > 78 || BigInt(option.amount) > MAX_UINT256) {
+    throw new X402ChallengeInvalidError('Payment option amount exceeds uint256', {
+      amount: `${option.amount.slice(0, 80)}${option.amount.length > 80 ? '...' : ''}`,
+    });
+  }
+  if (option.amount !== BigInt(option.amount).toString()) {
+    throw new X402ChallengeInvalidError(
+      `Payment option amount ${option.amount} is not in canonical form (no leading zeros)`,
+      { amount: option.amount },
+    );
+  }
+  // An integer, because validBefore is `now + maxTimeoutSeconds` and becomes a
+  // uint256: a fractional value used to pass here, clear policy, and then throw
+  // a SyntaxError from BigInt() with a payment row already written.
   if (
     typeof option.maxTimeoutSeconds !== 'number' ||
-    !Number.isFinite(option.maxTimeoutSeconds) ||
+    !Number.isSafeInteger(option.maxTimeoutSeconds) ||
     option.maxTimeoutSeconds <= 0
   ) {
     throw new X402ChallengeInvalidError(
-      `Payment option maxTimeoutSeconds ${String(option.maxTimeoutSeconds)} is not a positive number`,
+      `Payment option maxTimeoutSeconds ${String(option.maxTimeoutSeconds)} is not a positive integer`,
     );
+  }
+  if (typeof option.extra !== 'object' || option.extra === null || Array.isArray(option.extra)) {
+    throw new X402ChallengeInvalidError('Payment option extra is not an object', {
+      asset: option.asset,
+    });
   }
   const name = option.extra?.['name'];
   const version = option.extra?.['version'];
