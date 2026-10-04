@@ -15,7 +15,7 @@ skips it.
 npm install flare-agent-runtime
 ```
 
-Node 22.5 or newer. ESM only, so use `import`. See [Compatibility](#compatibility).
+Node 22.13 or newer, or 24. ESM only, so use `import`. See [Compatibility](#compatibility).
 
 Your first call needs no key, no config file and spends nothing:
 
@@ -95,7 +95,7 @@ useful, and not the same as the feature working end to end.
 
 | | Supported |
 |---|---|
-| Node | 22.5 or newer, and 24. `node:sqlite` sets the floor |
+| Node | 22.13 or newer, and 24. Below 22.12 a dependency (`xrpl`) fails to load with `ERR_REQUIRE_ESM`; on 22.12 `node:sqlite` is still behind a flag, so the store falls back to memory with a one-line warning |
 | Module system | ESM only. `require()` fails by design |
 | Operating systems | Linux and Windows, both in CI. macOS untested in CI |
 | Flare networks | Flare 14, Coston2 114, Songbird 19, Coston 16. Mainnet read paths verified; mainnet writes untested |
@@ -722,7 +722,7 @@ Real ones only.
 - **FDC proof generation is not performed.** `prepareExecuteMinting` builds the
   call; obtaining the attestation is an FDC round trip this runtime does not do
   for you.
-- **`node:sqlite` is a Node built-in still marked experimental.** Node ≥ 22.5 is
+- **`node:sqlite` is a Node built-in still marked experimental.** Node ≥ 22.13 is
   required. If it cannot be loaded the runtime falls back to the in-memory store
   with a warning, and cumulative limits then last only for the process lifetime.
 - **No social login.** The signer architecture is compatible with embedded

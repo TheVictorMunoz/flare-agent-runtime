@@ -1,0 +1,39 @@
+/**
+ * What a consumer's `npm install` actually gets: the manifest fields that
+ * decide whether the package installs, resolves and publishes.
+ *
+ * Battle test T9 installed the packed tarball on Node 22.5, 22.12, 22.13, 22.23
+ * and 24 on Linux and Windows. These pin the defects it found in the manifest
+ * itself, so a later edit cannot quietly reintroduce them. See docs/battle/T9.md.
+ */
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+interface Manifest {
+  engines: { node: string };
+  exports: Record<string, unknown>;
+  bin: Record<string, string>;
+  files: string[];
+  repository?: { type?: string; url?: string } | string;
+}
+
+const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as Manifest;
+
+/** `>=22.13.0` -> [22, 13, 0]. Only the `>=x.y.z` shape is accepted. */
+function floorOf(range: string): [number, number, number] {
+  const match = /^>=\s*(\d+)\.(\d+)\.(\d+)$/.exec(range.trim());
+  if (!match) throw new Error(`engines.node is not a plain >=x.y.z floor: ${range}`);
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+describe('package manifest', () => {
+  it('declares a Node floor the package can actually run on', () => {
+    // Below 22.12 `xrpl` -> `@xrplf/isomorphic` require()s an ES module and the
+    // first import dies with ERR_REQUIRE_ESM. On 22.12 `node:sqlite` still needs
+    // a flag, so the durable store silently becomes the in-memory one.
+    // 22.13.0 is the first release where both work without flags.
+    const [major, minor] = floorOf(pkg.engines.node);
+    expect(major > 22 || (major === 22 && minor >= 13)).toBe(true);
+  });
+});

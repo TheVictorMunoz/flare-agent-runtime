@@ -20,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # node:sqlite requires >= 22.5. 22 is the floor the package declares.
+        # The package declares >=22.13.0: below 22.12 a dependency fails to load
+        # (require of ESM), and below 22.13 node:sqlite is behind a flag.
         node: ['22', '24']
         os: [ubuntu-latest, windows-latest]
 

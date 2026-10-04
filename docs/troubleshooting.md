@@ -15,9 +15,17 @@ declared in the package metadata and is not a defect.
 
 **`node:sqlite` warnings, or limits resetting on restart**
 
-Node 22.5 or newer is required. On an older runtime the store falls back to
-memory and cumulative spending limits last only for the process lifetime. Check
-`node --version`. The warning appears once at startup and is easy to miss.
+Node 22.13 or newer is required. On Node 22.12 `node:sqlite` is still behind
+`--experimental-sqlite`, so the store falls back to memory and cumulative
+spending limits last only for the process lifetime. Check `node --version`. The
+warning appears once at startup and is easy to miss.
+
+**`ERR_REQUIRE_ESM` from `@xrplf/isomorphic` on import**
+
+Your Node is older than 22.12. A dependency of `xrpl` calls `require()` on an
+ES module, which Node only allows from 22.12. npm installs the package anyway
+and prints an `EBADENGINE` warning; the crash comes on the first import.
+Upgrade to 22.13 or newer.
 
 **`check:platform` fails**
 
