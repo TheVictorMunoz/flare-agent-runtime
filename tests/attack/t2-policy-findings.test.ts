@@ -7,9 +7,10 @@
  * wallet nonetheless granted. Write-ups are in `docs/battle/T2.md`.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { normalizeAction, normalizeContractCall } from '../../src/actions/normalize.js';
 import { PolicyDeniedError } from '../../src/core/errors.js';
+import { createFlareAgentRuntime } from '../../src/runtime.js';
 import { BOB, USDT0, basePolicy, buildHarness } from '../helpers.js';
 
 describe('T2-01: ERC-20 calldata sent as a raw contract_call', () => {
@@ -84,5 +85,94 @@ describe('T2-01: ERC-20 calldata sent as a raw contract_call', () => {
       }),
     );
     expect(evaluation.decision).toBe('ALLOW');
+  });
+});
+
+describe('T2-02: token decimals the caller did not establish', () => {
+  // The MCP action schema has no `decimals` field, so every token_transfer an
+  // agent sends arrives without one. 1,000,000 USD₮0 is 10^12 base units.
+  const million = '1000000000000';
+
+  it('treats a token transfer without decimals as unpriced, so USD limits deny it', async () => {
+    const { wallet, evmSigner } = buildHarness(
+      basePolicy({ spending: { perTransactionUsd: '1', perAsset: {} } }),
+    );
+    const action = normalizeAction({
+      type: 'token_transfer',
+      network: 'coston2',
+      token: USDT0,
+      recipient: BOB,
+      amount: million,
+    });
+    const evaluation = await wallet.evaluate(action);
+    expect(evaluation.usdAmount).toBeNull();
+    expect(evaluation.decision).toBe('DENY');
+    await expect(wallet.authorize(action)).rejects.toBeInstanceOf(PolicyDeniedError);
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
+  it('applies to token_approve too', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({ spending: { perTransactionUsd: '1', perAsset: {} } }),
+    );
+    const evaluation = await wallet.evaluate(
+      normalizeAction({
+        type: 'token_approve',
+        network: 'coston2',
+        token: USDT0,
+        spender: BOB,
+        amount: million,
+      }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+  });
+
+  it('the runtime reads decimals and symbol from the chain and overrides the caller', async () => {
+    const runtime = await createFlareAgentRuntime({
+      network: 'coston2',
+      policy: basePolicy({ spending: { perTransactionUsd: '1', perAsset: {} } }),
+      store: { kind: 'memory' },
+      logLevel: 'silent',
+      staticPrices: { [USDT0.toLowerCase()]: '1' },
+    });
+    const read = vi
+      .spyOn(runtime.flare, 'readTokenPolicyMetadata')
+      .mockResolvedValue({ decimals: 6, symbol: 'USD₮0' });
+    try {
+      const input = {
+        type: 'token_transfer' as const,
+        network: 'coston2' as const,
+        token: USDT0,
+        recipient: BOB,
+        amount: million,
+        // A caller claiming 18 decimals is overridden by the chain.
+        decimals: 18,
+      };
+      const prepared = await runtime.prepareForPolicy(input);
+      expect(prepared).toMatchObject({ decimals: 6, symbol: 'USD₮0' });
+
+      const over = await runtime.evaluate(input, { simulation: { ok: true } });
+      expect(over.usdAmount).toBe('1000000');
+      expect(over.decision).toBe('DENY');
+
+      const within = await runtime.evaluate(
+        { ...input, amount: '500000' },
+        { simulation: { ok: true } },
+      );
+      expect(within.usdAmount).toBe('0.5');
+      expect(within.decision).toBe('ALLOW');
+      expect(read).toHaveBeenCalled();
+
+      // A token whose decimals() cannot be read stays unpriced.
+      read.mockResolvedValue(undefined);
+      const unread = await runtime.evaluate(
+        { ...input, decimals: undefined, amount: '500000' },
+        { simulation: { ok: true } },
+      );
+      expect(unread.usdAmount).toBeNull();
+      expect(unread.decision).toBe('DENY');
+    } finally {
+      await runtime.store.close?.();
+    }
   });
 });

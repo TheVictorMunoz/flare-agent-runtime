@@ -88,7 +88,11 @@ export interface Evaluation {
 interface ValueSummary {
   assetKey: string;
   amount: string;
-  decimals: number;
+  /**
+   * Decimals of the moved asset. Undefined when the caller did not establish
+   * them, in which case the value is unpriced and USD limits fail closed.
+   */
+  decimals: number | undefined;
   symbol?: string | undefined;
   /** Extra native value attached alongside the primary asset. */
   nativeValue?: string;
@@ -119,10 +123,11 @@ export function valueOf(action: AgentAction): ValueSummary {
       return { assetKey: assetKeyFor(action.network), amount: action.amount, decimals: 18 };
     case 'token_transfer':
     case 'token_approve':
+      // No default: assuming 18 priced a 6-decimal stablecoin 10^12 too low (T2-02).
       return {
         assetKey: assetKeyFor(action.network, action.token),
         amount: action.amount,
-        decimals: action.decimals ?? 18,
+        decimals: action.decimals,
         symbol: action.symbol,
       };
     case 'contract_call':
@@ -599,6 +604,8 @@ export class PolicyEngine {
   private async resolvePrice(action: AgentAction, value: ValueSummary): Promise<string | null> {
     if (action.type === 'fcc_invoke') return '0';
     if (BigInt(value.amount) === 0n) return '0';
+    // A token whose decimals were not established cannot be valued.
+    if (value.decimals === undefined) return null;
     return this.priceResolver.resolveUsd({
       assetKey: value.assetKey,
       symbol: value.symbol,
