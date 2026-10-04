@@ -422,3 +422,47 @@ describe('T2-08: contracts.block and the token contract', () => {
     }
   });
 });
+
+describe('T2-09: method allowlist and letter case', () => {
+  const VAULT_ADDRESS = '0x4444444444444444444444444444444444444444';
+  const policy = basePolicy({
+    contracts: {
+      default: 'deny',
+      allow: [{ address: VAULT_ADDRESS, methods: ['deposit(uint256,address)'] }],
+      block: [],
+      allowUndecodable: false,
+    },
+  });
+  const call = (name: string) =>
+    normalizeContractCall({
+      type: 'contract_call',
+      network: 'coston2',
+      contract: VAULT_ADDRESS,
+      abi: [`function ${name}(uint256 assets, address receiver)`],
+      functionName: name,
+      args: [1n, BOB],
+    });
+
+  it('does not let deposit(uint256,address) admit Deposit(uint256,address)', async () => {
+    const { wallet } = buildHarness(policy);
+    const evaluation = await wallet.evaluate(call('Deposit'));
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('is not allowed on contract');
+    expect((await wallet.evaluate(call('deposit'))).decision).toBe('ALLOW');
+  });
+
+  it('still matches a listed selector in any hex case', async () => {
+    const selector = call('deposit').selector.toUpperCase().replace('0X', '0x');
+    const { wallet } = buildHarness(
+      basePolicy({
+        contracts: {
+          default: 'deny',
+          allow: [{ address: VAULT_ADDRESS, methods: [selector] }],
+          block: [],
+          allowUndecodable: false,
+        },
+      }),
+    );
+    expect((await wallet.evaluate(call('deposit'))).decision).toBe('ALLOW');
+  });
+});

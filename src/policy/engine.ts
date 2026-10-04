@@ -485,9 +485,12 @@ export class PolicyEngine {
 
     const methodAllowed = rule.methods.some((method) => {
       if (method === '*') return true;
-      if (method.toLowerCase() === lower(signature)) return true;
-      // Allow listing by raw selector too.
-      return method.toLowerCase() === lower(selector);
+      // Solidity names are case-sensitive: `Deposit(uint256)` is a different
+      // function with a different selector from `deposit(uint256)`. Before T2-09
+      // this compared case-insensitively, so listing one admitted the other.
+      if (signature !== undefined && method === signature) return true;
+      // Allow listing by raw selector too. Hex, so case does not matter.
+      return /^0x[0-9a-fA-F]{8}$/.test(method) && method.toLowerCase() === lower(selector);
     });
 
     if (!methodAllowed) {
