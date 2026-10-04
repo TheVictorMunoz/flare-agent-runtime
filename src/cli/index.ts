@@ -582,6 +582,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         });
         const { startStdioServer } = await import('../mcp/server.js');
         await startStdioServer(runtime);
+        // Serve until the client closes stdin. `startStdioServer` resolves once
+        // the transport is connected, and returning then let
+        // `bin/flare-agent.mjs` call `process.exit(0)` under the server before
+        // it answered a single request (T7-F3).
+        await new Promise<void>((resolve) => {
+          process.stdin.once('end', resolve);
+          process.stdin.once('close', resolve);
+        });
+        await runtime.close();
         return 0;
       }
 
