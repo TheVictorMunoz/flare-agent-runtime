@@ -1040,6 +1040,21 @@ export class AgentWallet {
    */
   async release(grant: AuthorizationGrant, reason: string): Promise<void> {
     this.assertGrantKnown(grant);
+    // A grant that has signed cannot be "released": its signature may already
+    // be on chain, and releasing handed the amount back to the budget. The
+    // wallet knows which grants signed, so it enforces the rule documented
+    // above instead of trusting the caller (T8-5).
+    if (this.#consumedGrants.has(grant)) {
+      this.logger.warn('release() called on a signed grant; recording needs_reconciliation', {
+        actionId: grant.actionId,
+        reason,
+      });
+      await this.settle(grant, {
+        status: 'needs_reconciliation',
+        error: { message: `release refused after signing: ${reason}` },
+      });
+      return;
+    }
     for (const id of [grant.spendId, grant.nativeSpendId]) {
       if (!id) continue;
       await this.store.updateSpendState(id, 'released', { meta: { releaseReason: reason } });
