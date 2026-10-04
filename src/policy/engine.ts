@@ -437,7 +437,12 @@ export class PolicyEngine {
       case 'token_transfer':
       case 'token_approve':
         // ERC-20 movements are governed by the asset and recipient rules; the
-        // token contract itself is not a generic call target.
+        // token contract itself is not a generic call target, so
+        // contracts.default does not apply. An address the owner put on
+        // contracts.block is still never called (T2-08).
+        if (matchesList(action.token, this.policy.contracts.block)) {
+          reasons.push(`contract ${action.token} is on the blocked contracts list`);
+        }
         return;
       case 'fasset_reserve_collateral':
       case 'fasset_execute_minting':

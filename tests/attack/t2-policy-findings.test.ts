@@ -391,3 +391,34 @@ describe('T2-07: an explicitly empty assets.allowed', () => {
     expect(evaluation.decision).toBe('ALLOW');
   });
 });
+
+describe('T2-08: contracts.block and the token contract', () => {
+  it('denies a transfer or approval of a token whose contract the owner blocked', async () => {
+    const { wallet } = buildHarness(
+      basePolicy({ contracts: { default: 'allow', allow: [], block: [USDT0.toLowerCase()] } }),
+    );
+    for (const type of ['token_transfer', 'token_approve'] as const) {
+      const action =
+        type === 'token_transfer'
+          ? normalizeAction({
+              type,
+              network: 'coston2',
+              token: USDT0,
+              recipient: BOB,
+              amount: '1',
+              decimals: 6,
+            })
+          : normalizeAction({
+              type,
+              network: 'coston2',
+              token: USDT0,
+              spender: BOB,
+              amount: '1',
+              decimals: 6,
+            });
+      const evaluation = await wallet.evaluate(action);
+      expect(evaluation.decision, type).toBe('DENY');
+      expect(evaluation.reasons.join(' ')).toContain('blocked contracts list');
+    }
+  });
+});
