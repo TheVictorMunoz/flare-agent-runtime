@@ -372,3 +372,22 @@ describe('T2-06: assets named by symbol', () => {
     expect((await wallet.evaluate(transfer('USDT0'))).decision).toBe('ALLOW');
   });
 });
+
+describe('T2-07: an explicitly empty assets.allowed', () => {
+  it('allows no value-moving asset, rather than every asset', async () => {
+    const { wallet } = buildHarness(basePolicy({ assets: { allowed: [] } }));
+    const evaluation = await wallet.evaluate(
+      normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('not in the allowed assets list');
+  });
+
+  it('leaves an absent allowlist unrestricted', async () => {
+    const { wallet } = buildHarness(basePolicy({ assets: { blocked: [] } }));
+    const evaluation = await wallet.evaluate(
+      normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' }),
+    );
+    expect(evaluation.decision).toBe('ALLOW');
+  });
+});

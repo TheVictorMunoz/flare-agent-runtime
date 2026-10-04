@@ -354,8 +354,10 @@ export class PolicyEngine {
       return;
     }
 
+    // Absent means no restriction by asset. A listed allowlist, even an empty
+    // one, is the complete set: before T2-07 `allowed: []` meant "anything".
     const allowed = this.policy.assets.allowed;
-    if (!allowed || allowed.length === 0) return;
+    if (!allowed) return;
     // Actions that move no asset are not subject to the asset allowlist.
     if (action.type === 'fcc_invoke') return;
     if (BigInt(value.amount) === 0n && !value.nativeValue) return;
