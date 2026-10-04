@@ -327,3 +327,48 @@ describe('T2-05: approval.requiredAboveUsd and an unpriced action', () => {
     expect((await wallet.evaluate(unpriced)).decision).toBe('ALLOW');
   });
 });
+
+describe('T2-06: assets named by symbol', () => {
+  const WFLR = '0x1D80c49BbBCd1C0911346656B529DF9E5c2F783d';
+
+  it('blocks the native coin by its symbol', async () => {
+    const { wallet } = buildHarness(basePolicy({ assets: { blocked: ['C2FLR'] } }));
+    const evaluation = await wallet.evaluate(
+      normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('C2FLR is blocked');
+  });
+
+  it('denies a token transfer whose symbol is unknown when the blocklist names symbols', async () => {
+    const { wallet, evmSigner } = buildHarness(basePolicy({ assets: { blocked: ['WFLR'] } }));
+    const action = normalizeAction({
+      type: 'token_transfer',
+      network: 'coston2',
+      token: WFLR,
+      recipient: BOB,
+      amount: '1',
+    });
+    const evaluation = await wallet.evaluate(action);
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('could not be established');
+    await expect(wallet.authorize(action)).rejects.toBeInstanceOf(PolicyDeniedError);
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
+  it('still blocks by symbol when it is known, and allows a different known token', async () => {
+    const { wallet } = buildHarness(basePolicy({ assets: { blocked: ['WFLR'] } }));
+    const transfer = (symbol: string) =>
+      normalizeAction({
+        type: 'token_transfer',
+        network: 'coston2',
+        token: WFLR,
+        recipient: BOB,
+        amount: '1',
+        decimals: 18,
+        symbol,
+      });
+    expect((await wallet.evaluate(transfer('WFLR'))).decision).toBe('DENY');
+    expect((await wallet.evaluate(transfer('USDT0'))).decision).toBe('ALLOW');
+  });
+});

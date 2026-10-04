@@ -15,6 +15,7 @@ import type { Clock } from '../core/clock.js';
 import type { Hex, PolicyDecision, RiskClass } from '../core/types.js';
 import type { SpendLimitWindow } from '../persistence/types.js';
 import { usdToMicros } from '../persistence/accounting.js';
+import { networkConfig } from '../flare/chains.js';
 import { assetKeyFor, type PriceResolver } from './price.js';
 import type { Policy } from './schema.js';
 
@@ -98,6 +99,19 @@ interface ValueSummary {
   nativeValue?: string;
 }
 
+/** An asset list entry that is neither an asset key nor an address: a symbol. */
+function isSymbolEntry(entry: string): boolean {
+  return !entry.includes(':') && !/^0x[0-9a-fA-F]{40}$/.test(entry);
+}
+
+function movesToken(action: AgentAction): boolean {
+  return (
+    action.type === 'token_transfer' ||
+    action.type === 'token_approve' ||
+    action.type === 'x402_payment'
+  );
+}
+
 function lower(value: string | undefined): string {
   return (value ?? '').toLowerCase();
 }
@@ -116,11 +130,24 @@ function matchesDomain(host: string, allowed: readonly string[]): boolean {
   });
 }
 
+/**
+ * The native coin, named by its symbol as well as its asset key, so that an
+ * owner who writes `assets.blocked: [FLR]` blocks FLR (T2-06).
+ */
+function nativeValueOf(network: Parameters<typeof networkConfig>[0], amount: string): ValueSummary {
+  return {
+    assetKey: assetKeyFor(network),
+    amount,
+    decimals: 18,
+    symbol: networkConfig(network).nativeSymbol,
+  };
+}
+
 /** Value an action moves, for accounting and per-asset limits. */
 export function valueOf(action: AgentAction): ValueSummary {
   switch (action.type) {
     case 'native_transfer':
-      return { assetKey: assetKeyFor(action.network), amount: action.amount, decimals: 18 };
+      return nativeValueOf(action.network, action.amount);
     case 'token_transfer':
     case 'token_approve':
       // No default: assuming 18 priced a 6-decimal stablecoin 10^12 too low (T2-02).
@@ -131,7 +158,7 @@ export function valueOf(action: AgentAction): ValueSummary {
         symbol: action.symbol,
       };
     case 'contract_call':
-      return { assetKey: assetKeyFor(action.network), amount: action.value, decimals: 18 };
+      return nativeValueOf(action.network, action.value);
     case 'vault_deposit':
     case 'vault_withdraw':
     case 'vault_redeem':
@@ -160,7 +187,7 @@ export function valueOf(action: AgentAction): ValueSummary {
         nativeValue: action.value,
       };
     case 'smart_account_execute':
-      return { assetKey: assetKeyFor(action.network), amount: action.value, decimals: 18 };
+      return nativeValueOf(action.network, action.value);
     case 'fcc_invoke':
       return { assetKey: 'fcc:none', amount: '0', decimals: 0 };
     default: {
@@ -314,6 +341,17 @@ export class PolicyEngine {
         reasons.push(`asset ${blocked} is blocked`);
         return;
       }
+    }
+
+    // A blocklist that names assets by symbol cannot be checked against a token
+    // whose symbol was not established: the MCP surface never supplies one, so
+    // before T2-06 `blocked: [WFLR]` did not stop a WFLR transfer. Fail closed.
+    const symbolEntries = this.policy.assets.blocked.filter(isSymbolEntry);
+    if (symbolEntries.length > 0 && !value.symbol && movesToken(action)) {
+      reasons.push(
+        `assets.blocked names ${symbolEntries.join(', ')} by symbol and this token's symbol could not be established`,
+      );
+      return;
     }
 
     const allowed = this.policy.assets.allowed;
