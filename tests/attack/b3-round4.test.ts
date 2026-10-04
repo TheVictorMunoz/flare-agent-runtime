@@ -14,6 +14,7 @@ import { actionHash } from '../../src/actions/hash.js';
 import type { AgentAction, X402PaymentAction } from '../../src/actions/types.js';
 import { ApprovalRequiredError } from '../../src/core/errors.js';
 import { silentLogger } from '../../src/core/logger.js';
+import { ASSET_MANAGER_ABI } from '../../src/fassets/abi.js';
 import type { Address, Hex } from '../../src/core/types.js';
 import type { TypedDataRequest } from '../../src/signers/types.js';
 import { encodeInstructionMemo } from '../../src/smart-accounts/index.js';
@@ -217,6 +218,31 @@ describe('T8 / descriptive fields versus signed bytes', () => {
         wallet.signEvmTransaction(grant, { to: BOB, value: 1n, chainId: 14, ...FEES }),
       ).rejects.toThrow();
     }
+    expect(evmSigner.signCallCount).toBe(0);
+  });
+
+  it('A39: an FAsset reservation cannot state fewer lots than its calldata reserves', async () => {
+    const { wallet, evmSigner } = buildHarness(basePolicy());
+    const data = encodeFunctionData({
+      abi: ASSET_MANAGER_ABI,
+      functionName: 'reserveCollateral',
+      args: [VAULT, 1000n, 100n, '0x0000000000000000000000000000000000000000'],
+    });
+    const action: AgentAction = {
+      type: 'fasset_reserve_collateral',
+      domain: 'evm',
+      network: 'coston2',
+      chainId: 114,
+      assetManager: VAULT,
+      fAsset: USDT0,
+      lots: '1',
+      amount: '10000000',
+      signature: 'reserveCollateral(address,uint256,uint256,address)',
+      selector: data.slice(0, 10) as Hex,
+      data,
+      value: '0',
+    };
+    await expect(wallet.authorize(action)).rejects.toThrow(/lots do not match/);
     expect(evmSigner.signCallCount).toBe(0);
   });
 

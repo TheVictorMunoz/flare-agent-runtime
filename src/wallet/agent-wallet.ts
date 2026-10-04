@@ -21,6 +21,7 @@
 import { isEvmAction, type AgentAction } from '../actions/types.js';
 import { encodeEvmAction } from '../actions/encode.js';
 import { snapshotAction } from '../actions/snapshot.js';
+import { assertActionConsistent } from '../actions/verify.js';
 import { AuditLog, type AuditEntry } from '../core/audit.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -242,6 +243,9 @@ export class AgentWallet {
     // copy to the signing check, so nothing the caller does to its own object
     // after this line can change what a signature is compared against.
     const action = snapshotAction(input);
+    // Policy reads descriptive fields; the signer signs bytes. Refuse an action
+    // where the two disagree before anything is evaluated (T8-2).
+    assertActionConsistent(action);
     const actionId = newActionId();
     const idempotencyKey = options.idempotencyKey ?? action.idempotencyKey ?? newIdempotencyKey();
     const evaluation = await this.engine.evaluate(action, options);
