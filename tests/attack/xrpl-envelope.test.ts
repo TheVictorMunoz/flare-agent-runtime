@@ -39,7 +39,7 @@ const action = {
   account: XRPL_ACCOUNT,
   destination: XRPL_DESTINATION,
   amountDrops: '1000000',
-  memos: [{ data: `FE${'11'.repeat(32)}` }],
+  memos: [{ data: `FE00${'00'.repeat(8)}${'11'.repeat(32)}` }],
 };
 
 /** The transaction an honest autofill produces for `action`. */
@@ -49,7 +49,7 @@ function envelope(overrides: Record<string, unknown> = {}): Record<string, unkno
     Account: XRPL_ACCOUNT,
     Destination: XRPL_DESTINATION,
     Amount: '1000000',
-    Memos: [{ Memo: { MemoData: `FE${'11'.repeat(32)}` } }],
+    Memos: [{ Memo: { MemoData: `FE00${'00'.repeat(8)}${'11'.repeat(32)}` } }],
     Fee: '12',
     Sequence: 42,
     LastLedgerSequence: 5_000_020,

@@ -48,6 +48,16 @@ upgrading; nothing else in a release can widen your agent's authority.
   encoders are now checked byte for byte against
   `@flarenetwork/smart-accounts-encoder` 0.1.2, added as a dev dependency.
 
+### Security defaults
+
+- **New `xrpl.maxExecutorFeeDrops`, default 1 XRP.** The executor fee sits in
+  the Smart Account memo header the agent builds, so nothing bounded what an
+  agent could hand an executor. The policy now decodes the fee from the memo
+  bytes that are signed, not from the instruction summary, and denies a fee
+  above the ceiling, a fee larger than the payment that carries it, a summary
+  whose declared fee no memo carries, and an `FE` memo that is not 42 bytes.
+  An owner whose executor charges more than 1 XRP must raise the ceiling.
+
 ### Changed
 
 - **FCC and PMW are paused and are no longer supported integrations.** The FCC

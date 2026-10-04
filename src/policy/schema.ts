@@ -196,6 +196,14 @@ export const policySchema = z
          * replay window. ~4s per ledger, so 200 is about 13 minutes.
          */
         maxLedgerValidityWindow: z.number().int().positive().default(200),
+        /**
+         * Ceiling on the executor fee a Smart Account `0xFE`/`0xFF` memo may
+         * carry, in drops. The fee sits in the memo header the agent builds, so
+         * without a bound an agent could hand any amount to an executor. Read
+         * from the memo bytes that are signed, never from the summary. Defaults
+         * to 1 XRP.
+         */
+        maxExecutorFeeDrops: baseUnits.default('1000000'),
       })
       .strict()
       .default({

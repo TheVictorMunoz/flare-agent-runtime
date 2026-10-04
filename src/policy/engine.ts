@@ -542,11 +542,61 @@ export class PolicyEngine {
         );
       }
     }
+    this.checkExecutorFees(action, rules.maxExecutorFeeDrops, reasons);
     if (rules.maxAmountXrp) {
       const maxDrops = BigInt(Math.round(Number(rules.maxAmountXrp) * 1_000_000));
       if (BigInt(action.amountDrops) > maxDrops) {
         reasons.push(
           `XRPL amount ${action.amountDrops} drops exceeds xrpl.maxAmountXrp ${rules.maxAmountXrp} XRP`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Bound the executor fee in every Smart Account custom-instruction memo.
+   *
+   * The header is `opcode | walletId (1) | executorFeeUBA (8, big endian)`. The
+   * fee is decoded from the memo bytes that will be signed, so a summary that
+   * understates it cannot get it past policy, and a mismatch between the two is
+   * itself a denial.
+   */
+  private checkExecutorFees(
+    action: Extract<AgentAction, { type: 'xrpl_payment' }>,
+    maxFeeDrops: string,
+    reasons: string[],
+  ): void {
+    const fees: bigint[] = [];
+    for (const memo of action.memos ?? []) {
+      if (memo.type !== undefined) continue;
+      const data = memo.data.replace(/^0x/i, '');
+      const opcode = data.slice(0, 2).toUpperCase();
+      if (opcode !== 'FE' && opcode !== 'FF') continue;
+      if (!/^[0-9a-fA-F]+$/.test(data) || data.length < 20) {
+        reasons.push(`Smart Account ${opcode} memo is too short to carry its 10-byte header`);
+        continue;
+      }
+      if (opcode === 'FE' && data.length !== 84) {
+        reasons.push(`Smart Account FE memo is ${data.length / 2} bytes; it must be 42`);
+      }
+      fees.push(BigInt(`0x${data.slice(4, 20)}`));
+    }
+
+    const declared = action.smartAccountInstruction?.executorFeeUBA;
+    if (declared !== undefined && !fees.some((fee) => fee.toString() === declared)) {
+      reasons.push(
+        `Smart Account summary declares executor fee ${declared} but no memo carries that fee`,
+      );
+    }
+    for (const fee of fees) {
+      if (fee > BigInt(maxFeeDrops)) {
+        reasons.push(
+          `Smart Account executor fee ${fee} drops exceeds xrpl.maxExecutorFeeDrops ${maxFeeDrops}`,
+        );
+      }
+      if (fee > BigInt(action.amountDrops)) {
+        reasons.push(
+          `Smart Account executor fee ${fee} drops exceeds the payment amount ${action.amountDrops}`,
         );
       }
     }

@@ -314,3 +314,72 @@ describe('smart accounts: prepare-only and signer modes', () => {
     expect(xrplSigner.signCallCount).toBe(1);
   });
 });
+
+describe('smart accounts: the executor fee is bounded by policy', () => {
+  function feeMemo(executorFeeUBA: bigint): string {
+    return encodeInstructionMemo({
+      opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
+      walletId: 0,
+      executorFeeUBA,
+      userOperationHash: `0x${'ab'.repeat(32)}`,
+    }).memoData;
+  }
+
+  it('allows a fee within xrpl.maxExecutorFeeDrops', async () => {
+    const { wallet } = buildHarness(xrplPolicy({ maxExecutorFeeDrops: '500000' }));
+    const evaluation = await wallet.evaluate(xrplPayment({ memos: [{ data: feeMemo(500_000n) }] }));
+    expect(evaluation.reasons.join(' ')).not.toContain('executor fee');
+  });
+
+  it('denies a fee above xrpl.maxExecutorFeeDrops', async () => {
+    const { wallet } = buildHarness(xrplPolicy({ maxExecutorFeeDrops: '500000' }));
+    const evaluation = await wallet.evaluate(xrplPayment({ memos: [{ data: feeMemo(500_001n) }] }));
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('maxExecutorFeeDrops');
+  });
+
+  it('defaults the ceiling to 1 XRP when the owner sets none', async () => {
+    const { wallet } = buildHarness(xrplPolicy());
+    const evaluation = await wallet.evaluate(
+      xrplPayment({ memos: [{ data: feeMemo(1_000_001n) }] }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('maxExecutorFeeDrops 1000000');
+  });
+
+  it('denies a fee larger than the payment that carries it', async () => {
+    const { wallet } = buildHarness(xrplPolicy({ maxExecutorFeeDrops: '100000000' }));
+    const evaluation = await wallet.evaluate(
+      xrplPayment({ amountDrops: '1000', memos: [{ data: feeMemo(1_001n) }] }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('exceeds the payment amount');
+  });
+
+  it('reads the fee from the signed memo, not from the summary', async () => {
+    const { wallet } = buildHarness(xrplPolicy({ maxExecutorFeeDrops: '500000' }));
+    const evaluation = await wallet.evaluate(
+      xrplPayment({
+        memos: [{ data: feeMemo(9_000_000n) }],
+        smartAccountInstruction: {
+          opcode: '0xFE',
+          walletId: 0,
+          executorFeeUBA: '0',
+          masterAccountController: '0x0000000000000000000000000000000000000001',
+        },
+      }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('maxExecutorFeeDrops');
+    expect(evaluation.reasons.join(' ')).toContain('no memo carries that fee');
+  });
+
+  it('denies an FE memo of the old 33-byte layout', async () => {
+    const { wallet } = buildHarness(xrplPolicy());
+    const evaluation = await wallet.evaluate(
+      xrplPayment({ memos: [{ data: `FE${'AB'.repeat(32)}` }] }),
+    );
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toContain('it must be 42');
+  });
+});

@@ -65,7 +65,7 @@ describe('attack: XRPL fields outside the grant scope', () => {
       account: XRPL_ACCOUNT,
       destination: XRPL_DESTINATION,
       amountDrops: '1000000',
-      memos: [{ data: 'FE' + '11'.repeat(32) }],
+      memos: [{ data: 'FE00' + '00'.repeat(8) + '11'.repeat(32) }],
     });
     await expect(
       wallet.signXrplTransaction(grant, {
