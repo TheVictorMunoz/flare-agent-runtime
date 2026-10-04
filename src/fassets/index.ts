@@ -17,11 +17,17 @@
  * self-execution call for the case where no executor completes the mint, and
  * that call alone needs a payment proof obtained from FDC.
  *
- * No mint has been completed end to end against a live network. See the I2
- * entry in `docs/pre-trust-review.md`.
+ * A one-lot mint was completed end to end on Coston2 and the XRPL testnet on
+ * 2026-10-04 through this module (`tests/live/fassets-mint.test.ts`). See the
+ * I2 entry in `docs/pre-trust-review.md`.
  */
 
-import { encodeFunctionData, toFunctionSelector, type PublicClient } from 'viem';
+import {
+  encodeFunctionData,
+  toFunctionSelector,
+  toFunctionSignature,
+  type PublicClient,
+} from 'viem';
 import type { FAssetAction, XrplPaymentAction } from '../actions/types.js';
 import { NotFoundError, UnsupportedActionError } from '../core/errors.js';
 import type { Address, Hex } from '../core/types.js';
@@ -142,7 +148,11 @@ function selectorAndData(
   if (!fragment || fragment.type !== 'function') {
     throw new UnsupportedActionError(`AssetManager ABI has no function ${functionName}`);
   }
-  const signature = `${functionName}(${fragment.inputs.map((input) => input.type).join(',')})`;
+  // The canonical form expands tuples into their component types. Joining
+  // `input.type` wrote `executeMinting(tuple,uint256)`, whose selector is not
+  // the one the calldata starts with, so authorize() refused every
+  // self-executed mint once it began binding the two (T8).
+  const signature = toFunctionSignature(fragment);
   return {
     signature,
     selector: toFunctionSelector(signature),

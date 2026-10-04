@@ -21,7 +21,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { FAssets } from '../src/fassets/index.js';
+import { toFunctionSelector } from 'viem';
+import { ASSET_MANAGER_ABI, FAssets } from '../src/fassets/index.js';
 import { UnsupportedActionError } from '../src/core/errors.js';
 import type { Address } from '../src/core/types.js';
 
@@ -238,5 +239,46 @@ describe('FAssets reservation and redemption', () => {
     expect(action.type).toBe('fasset_redeem');
     expect(action.assetManager).toBe(ASSET_MANAGER);
     expect(action.amount).toBe('20000000');
+  });
+});
+
+describe('FAssets: every call binds its signature to its calldata', () => {
+  type AbiParam = { name?: string; type: string; components?: readonly AbiParam[] };
+
+  /** A zero value of the right shape for any ABI parameter. */
+  function zero(param: AbiParam): unknown {
+    if (param.type.endsWith('[]')) return [];
+    if (param.type === 'tuple') {
+      return Object.fromEntries((param.components ?? []).map((c) => [c.name ?? '', zero(c)]));
+    }
+    if (param.type === 'bool') return false;
+    if (param.type === 'address') return ZERO;
+    if (param.type === 'string') return '';
+    if (param.type === 'bytes') return '0x';
+    if (param.type.startsWith('bytes')) return `0x${'00'.repeat(Number(param.type.slice(5)))}`;
+    return 0n;
+  }
+
+  it('builds a self-execute minting call whose selector matches its calldata', async () => {
+    const fragment = ASSET_MANAGER_ABI.find(
+      (entry) => entry.type === 'function' && entry.name === 'executeMinting',
+    ) as { inputs: readonly AbiParam[] };
+    const action = await buildFAssets().prepareExecuteMinting({
+      collateralReservationId: 42n,
+      payment: zero(fragment.inputs[0] as AbiParam),
+      lots: 1n,
+    });
+    expect(action.data?.slice(0, 10)).toBe(action.selector);
+    expect(toFunctionSelector(action.signature as string)).toBe(action.selector);
+    expect(action.signature).toMatch(/^executeMinting\(\(bytes32\[\],\(/);
+  });
+
+  it('binds reserveCollateral the same way', async () => {
+    const action = await buildFAssets().prepareReserveCollateral({
+      lots: 1n,
+      agentVault: AGENT_VAULT,
+    });
+    expect(action.data?.slice(0, 10)).toBe(action.selector);
+    expect(toFunctionSelector(action.signature as string)).toBe(action.selector);
   });
 });

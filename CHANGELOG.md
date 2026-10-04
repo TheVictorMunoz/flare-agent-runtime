@@ -46,6 +46,12 @@ upgrading; nothing else in a release can widen your agent's authority.
   which releasing is provably safe. A facilitator's `success` is also checked
   against the chain when it can be read, and recorded as `unknown` rather than
   `settled` when the chain disagrees.
+- **`prepareExecuteMinting` built a selector that did not match its
+  calldata.** It named the call `executeMinting(tuple,uint256)` instead of the
+  canonical expanded signature, so the selector differed from the first four
+  bytes of the data. Once `authorize()` began binding the two (T8-2), every
+  self-executed mint was refused. Signatures now come from viem's
+  `toFunctionSignature`, with a test for this path, which had none.
 - **Choosing the in-memory store now logs a warning.** `openStore({ kind:
   'memory' })` previously gave no sign that cumulative limits hold only within
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
