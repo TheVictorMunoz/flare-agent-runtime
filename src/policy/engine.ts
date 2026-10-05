@@ -185,7 +185,9 @@ export function valueOf(action: AgentAction): ValueSummary {
       return {
         assetKey: assetKeyFor(action.network, action.token),
         amount: action.amount,
-        decimals: action.decimals ?? 6,
+        // No assumed default: valuing an unknown token at 6 decimals
+        // undervalued a priced token with fewer (T2-12). Unknown means unpriced.
+        decimals: action.decimals,
         symbol: action.symbol,
       };
     case 'xrpl_payment':

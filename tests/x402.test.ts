@@ -107,6 +107,8 @@ function buildClient(policy: ReturnType<typeof x402Policy>, fetchImpl: typeof fe
     store: harness.store,
     clock: harness.clock,
     logger: silentLogger,
+    // USD₮0 has 6 decimals; declared because these tests read no chain.
+    tokenDecimals: { [USDT0.toLowerCase()]: 6 },
     fetchImpl,
     resolveDns: publicTestDns,
   });

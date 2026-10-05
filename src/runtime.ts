@@ -71,6 +71,11 @@ import { X402Client } from './x402/client.js';
 import { XrplClient, type XrplNetwork } from './xrpl/client.js';
 
 /** EIP-3009 view: true once `(authorizer, nonce)` has been used on chain. */
+const ERC20_METADATA_ABI = parseAbi([
+  'function decimals() view returns (uint8)',
+  'function symbol() view returns (string)',
+]);
+
 const EIP3009_STATE_ABI = parseAbi([
   'function authorizationState(address authorizer, bytes32 nonce) view returns (bool)',
 ]);
@@ -98,6 +103,11 @@ export interface CreateRuntimeOptions {
   priceResolver?: PriceResolver;
   /** Static USD prices merged into the default resolver chain. */
   staticPrices?: Record<string, string>;
+  /**
+   * Decimals of x402 tokens the runtime cannot read on chain, keyed by address.
+   * A payment whose decimals are unknown is unpriced, so USD caps deny it.
+   */
+  tokenDecimals?: Record<string, number>;
   proofrails?: {
     enabled?: boolean;
     baseUrl?: string;
@@ -859,6 +869,19 @@ export async function createFlareAgentRuntime(
 
   const executor = new FlareExecutor(flare, wallet, logger);
 
+  const readers = new Map<number, ReturnType<typeof createPublicClient>>();
+  const readerFor = (chainId: number) => {
+    if (chainId === flare.chainId) return flare.publicClient;
+    const config = Object.values(FLARE_NETWORKS).find((n) => n.chainId === chainId);
+    if (!config) return undefined;
+    let reader = readers.get(chainId);
+    if (!reader) {
+      reader = createPublicClient({ chain: config.chain, transport: http(config.defaultRpcUrl) });
+      readers.set(chainId, reader);
+    }
+    return reader;
+  };
+
   const x402 = new X402Client({
     wallet,
     store,
@@ -874,15 +897,25 @@ export async function createFlareAgentRuntime(
       const balance = await flare.getTokenBalance(token, owner);
       return { raw: balance.raw, decimals: balance.decimals, symbol: balance.symbol };
     },
+    ...(options.tokenDecimals ? { tokenDecimals: options.tokenDecimals } : {}),
+    // Decimals decide the USD value, so they are read on whichever Flare-family
+    // chain the payment names. Elsewhere the payment stays unpriced (T2-12).
+    readTokenMetadata: async (chainId, token) => {
+      const reader = readerFor(chainId);
+      if (!reader) return undefined;
+      const [decimals, symbol] = await Promise.all([
+        reader.readContract({ address: token, abi: ERC20_METADATA_ABI, functionName: 'decimals' }),
+        reader
+          .readContract({ address: token, abi: ERC20_METADATA_ABI, functionName: 'symbol' })
+          .catch(() => ''),
+      ]);
+      return { decimals: Number(decimals), symbol: String(symbol) };
+    },
     // Any Flare-family chain can be read, not only the runtime's own: an x402
     // payment on Flare mainnet must be reconcilable from a Coston2 runtime.
     readAuthorizationState: async (chainId, token, authorizer, nonce) => {
-      const config = Object.values(FLARE_NETWORKS).find((n) => n.chainId === chainId);
-      if (!config) return undefined;
-      const reader =
-        chainId === flare.chainId
-          ? flare.publicClient
-          : createPublicClient({ chain: config.chain, transport: http(config.defaultRpcUrl) });
+      const reader = readerFor(chainId);
+      if (!reader) return undefined;
       return (await reader.readContract({
         address: token,
         abi: EIP3009_STATE_ABI,

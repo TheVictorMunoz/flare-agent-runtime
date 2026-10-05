@@ -166,6 +166,8 @@ function build(readAuthorizationState?: () => Promise<boolean | undefined>) {
     store: harness.store,
     clock: harness.clock,
     logger: silentLogger,
+    // USD₮0 has 6 decimals; declared because these tests read no chain.
+    tokenDecimals: { [USDT0.toLowerCase()]: 6 },
     // A local socket, so the guard has to allow plain HTTP to loopback here.
     urlPolicy: {
       allowedSchemes: ['http:', 'https:'],

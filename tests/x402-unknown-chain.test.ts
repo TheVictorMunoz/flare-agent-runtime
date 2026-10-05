@@ -53,3 +53,31 @@ describe('x402: chains outside the policy', () => {
     expect(evaluation.reasons.join(' ')).not.toMatch(/network/i);
   });
 });
+
+describe('x402: a token whose decimals are unknown is unpriced (T2-12)', () => {
+  const TWO_DECIMAL_TOKEN = '0x00000000000000000000000000000000000000d2';
+
+  it('is not allowed under a USD cap, where an assumed 6 decimals let it through', async () => {
+    const { wallet, clock } = buildHarness(
+      basePolicy({
+        networks: ['flare'],
+        x402: { enabled: true, maxPaymentUsd: '1' } as never,
+      }),
+      { prices: { [TWO_DECIMAL_TOKEN]: '1' } },
+    );
+    const option = {
+      ...base('eip155:14'),
+      asset: TWO_DECIMAL_TOKEN as typeof USDT0,
+      // 500.00 units of a 2-decimal token: $500, read as $0.05 at 6 decimals.
+      amount: '50000',
+    };
+    const action = normalizeChallenge(
+      { x402Version: 2, resource: { url: ENDPOINT }, accepts: [option] },
+      option,
+      { endpoint: ENDPOINT, now: clock.nowSeconds() },
+    );
+    expect(action.decimals).toBeUndefined();
+    const evaluation = await wallet.evaluate(action);
+    expect(evaluation.decision).not.toBe('ALLOW');
+  });
+});

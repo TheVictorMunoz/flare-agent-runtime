@@ -155,6 +155,17 @@ export interface X402ClientOptions {
    * answer cannot, in either direction (T4). Returns undefined when the chain
    * cannot be read.
    */
+  /**
+   * Decimals the owner declares for x402 tokens, keyed by lowercase address.
+   * Takes precedence over a chain read. Without either, a payment is unpriced
+   * and USD caps deny it (T2-12).
+   */
+  tokenDecimals?: Record<string, number>;
+  /** Reads `decimals()` and `symbol()` of a token on any chain it can reach. */
+  readTokenMetadata?: (
+    chainId: number,
+    token: Address,
+  ) => Promise<{ decimals: number; symbol: string } | undefined>;
   readAuthorizationState?: (
     chainId: number,
     token: Address,
@@ -210,6 +221,8 @@ export class X402Client {
   private readonly resolveDns: DnsResolver | undefined;
   private readonly readTokenBalance: X402ClientOptions['readTokenBalance'];
   private readonly readAuthorizationState: X402ClientOptions['readAuthorizationState'];
+  private readonly readTokenMetadata: X402ClientOptions['readTokenMetadata'];
+  private readonly tokenDecimals: Record<string, number>;
   private readonly signatureComponents: 'include' | 'omit';
 
   constructor(options: X402ClientOptions) {
@@ -222,6 +235,10 @@ export class X402Client {
     this.resolveDns = options.resolveDns;
     this.readTokenBalance = options.readTokenBalance;
     this.readAuthorizationState = options.readAuthorizationState;
+    this.readTokenMetadata = options.readTokenMetadata;
+    this.tokenDecimals = Object.fromEntries(
+      Object.entries(options.tokenDecimals ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+    );
     this.signatureComponents = options.signatureComponents ?? 'include';
   }
 
@@ -719,6 +736,14 @@ export class X402Client {
       ...(init.taskId ? { taskId: init.taskId } : {}),
       ...(init.idempotencyKey ? { idempotencyKey: init.idempotencyKey } : {}),
     });
+
+    const declared = this.tokenDecimals[base.token.toLowerCase()];
+    if (declared !== undefined) return { ...base, decimals: declared };
+
+    const metadata = this.readTokenMetadata
+      ? await this.readTokenMetadata(base.chainId, base.token).catch(() => undefined)
+      : undefined;
+    if (metadata) return { ...base, decimals: metadata.decimals, symbol: metadata.symbol };
 
     if (!this.readTokenBalance) return base;
     const payer = (await this.wallet.evmAddress()) as Address | undefined;
