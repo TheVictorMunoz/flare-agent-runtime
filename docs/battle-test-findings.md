@@ -1,13 +1,20 @@
 # Battle test findings
 
-Run against `docs/battle-test.md`, starting at commit `1294a99` on branch
-`battle-test/2026-10-02`. Windows 11, Node 22.15.0. Recorded as each task
-finishes, not at the end.
+Run against `docs/battle-test.md` from commit `1294a99`, on branch
+`battle-test/2026-10-02`, between 2026-10-02 and 2026-10-05. Windows 11 and
+WSL Ubuntu, Node 22.15.0. T2, T7, T8 and T9 ran as separate agents on their
+own branches, each writing `docs/battle/T<n>.md`; the rest ran here. Every
+finding was written up before its fix, and each fix is its own commit.
 
 ## Verdict
 
-**Not ready.** T1 now passes, after fixing a fail-open path it found (F1), but
-T2 to T9 have not run.
+**Ready with named caveats, pending T6 and T9** (see the task table). Every
+blocking finding is fixed and pinned by a regression test. The caveats:
+
+- the T4 cases with real value on Flare mainnet were not run, because the
+  brief requires the owner's approval for each such run;
+- the "independent third-party audit" gate stays NO, as the brief requires;
+- the `0xFE` Smart Account route has not been executed (see Live evidence).
 
 ## Baseline
 
@@ -15,17 +22,32 @@ T2 to T9 have not run.
 
 ## Task table
 
-| Task                                  | Result                | Command                                                                                                                   | Outcome                                                                                         |
-| ------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| T1 cross-process concurrency          | **pass** after F1, F2 | `FLARE_AGENT_STORE=.flare-agent/battle-t1.db node scripts/battle/t1-concurrency.mjs --processes 8 --actions 50 --runs 20` | at `6e32807`: limit 20/20, busy 3/3, kill 5/5, memory 1/1. At `1294a99`: kill 22/25, memory 0/1 |
-| T2 policy schema fuzzing              | not run               |                                                                                                                           |                                                                                                 |
-| T3 live suites, Coston2 contradiction | not run               |                                                                                                                           |                                                                                                 |
-| T4 x402 failure injection             | not run               |                                                                                                                           |                                                                                                 |
-| T5 interrupted EVM broadcast          | not run               |                                                                                                                           |                                                                                                 |
-| T6 MCP and store soak                 | not run               |                                                                                                                           |                                                                                                 |
-| T7 hostile input fuzzing, secret scan | not run               |                                                                                                                           |                                                                                                 |
-| T8 signer boundary, round 4           | not run               |                                                                                                                           |                                                                                                 |
-| T9 install rehearsal, publish dry run | not run               |                                                                                                                           |                                                                                                 |
+| Task                                  | Result                          | Command                                                                                                              | Outcome                                                                                                                                              |
+| ------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1 cross-process concurrency          | **pass** after F1, F2           | `node scripts/battle/t1-concurrency.mjs --processes 8 --actions 50 --runs 20`                                        | limit 20/20, busy 3/3, kill 35/35 after the fix (22/25 before), memory warns                                                                         |
+| T2 policy schema fuzzing              | **pass** after 12 fixes         | `FAR_FUZZ_RUNS=10000 npx vitest run tests/policy-fuzz.test.ts`                                                       | 0 counterexamples in 2 x 10,000 cases (1,604 before the fixes). 55 defaults reviewed, see `docs/battle/T2.md`                                        |
+| T3 live suites, Coston2 contradiction | **pass**                        | each `LIVE_*` flag separately, `npm run test:live`                                                                   | Coston2 read 5/5, XRPL read 3/3, Flare mainnet read 7/7, XRPL execute 6/6, Coston2 execute 8/8, ProofRails 2/2. The checklist's Coston2 NO was stale |
+| T4 x402 failure injection             | **pass** after one blocking fix | `npx vitest run tests/attack/x402-fault-injection.test.ts`                                                           | 9 faults over a real socket, 1 signature each, 0 second payments. Mainnet value runs not done (need owner approval)                                  |
+| T5 interrupted EVM broadcast          | **pass** after fixes            | `FLARE_AGENT_EVM_PRIVATE_KEY=... node scripts/battle/t5-interrupt.mjs`                                               | 4 interruption cases on Coston2, exactly 1 payment each, every replay refused                                                                        |
+| T6 MCP and store soak                 | **running**                     | `node scripts/battle/t6-soak.mjs --hours 6`                                                                          | started 2026-10-05 00:41 UTC on `038cb9b`                                                                                                            |
+| T7 hostile input fuzzing, secret scan | **pass** after 4 fixes          | `X402_FUZZ_CASES=20000 npx vitest run tests/x402-challenge-fuzz.test.ts`; `npx vitest run tests/secret-scan.test.ts` | 0 crashes and 0 mis-signed terms in 30,000 cases (371 and 82 before); 0 sentinel hits over 32 MCP tools and 27 CLI commands                          |
+| T8 signer boundary, round 4           | **falsified, then fixed**       | `npx vitest run tests/attack/b3-round4.test.ts`                                                                      | 41 attempts, 13 got an unapproved signature or refund before the fixes, 0 after                                                                      |
+| T9 install rehearsal, publish dry run | **running**                     | see `docs/battle/T9.md`                                                                                              |                                                                                                                                                      |
+
+## Live evidence
+
+| What                                                    | When       | Evidence                                                                                                 |
+| ------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------- |
+| FXRP mint, one lot, end to end (closes I2)              | 2026-10-04 | reservation tx `0xf6684446...ccf6f1`, XRPL payment `A5C1CF84...286646`, 10 FXRP received after 1,798 s   |
+| `0xFF` Smart Account instruction through direct minting | 2026-10-05 | XRPL tx `A6048CB3...542CFC`, account nonce 0 to 1, the user operation's FXRP transfer landed after 122 s |
+| T5 interrupted broadcasts                               | 2026-10-04 | Coston2 transfers from `0xA0BB...a82c` to fresh sinks, one per case                                      |
+
+The `0xFE` route was not executed: it needs an executor to deliver the
+operation bytes, and running one means building the executor role, which this
+runtime leaves out by design. Its hash is still pinned. The deployed
+`MemoInstructions.execute` hashes exactly the bytes it then decodes as the
+operation, and the live `0xFF` run decoded this runtime's encoding of those
+bytes. The Flare contract authors also reproduced the test vector.
 
 ## T1 detail
 
@@ -53,7 +75,71 @@ action is a 1 C2FLR native transfer priced at $1.
   against the $100 limit, as expected, with no warning from any process.
   **Fail**, F2.
 
-## Findings
+## T3 detail
+
+Each suite ran on its own flag on `025dbde`. The XRPL read suite first failed
+because its fixture used the old 33-byte `FE` memo, which the new
+executor-fee check refuses; it was corrected. `docs/release-checklist.md` said
+Coston2 signed execution was NO for want of a funded key. It runs 8/8 with the
+repository's test key, so the checklist was stale and is corrected.
+`.env.example` gained `LIVE_FLARE_MAINNET_READ_TESTS`,
+`LIVE_FASSETS_MINT_TESTS` and `LIVE_SMART_ACCOUNT_MEMO_TESTS`.
+
+## T4 detail
+
+`tests/attack/x402-fault-injection.test.ts` puts a real HTTP server on a local
+socket in front of the x402 client and injects one fault per case: TCP reset
+after the request, headers then a cut body, a genuine 409, 500, 503, a 200
+past the client timeout, a lying 200, a 400 and a 402. After each, the same
+obligation is requested again and the recording signer counts signatures.
+
+Seven faults already stopped with `X402ReconciliationRequiredError`. **A 400
+or 402 after signing did not (F3, blocking).** The payment was marked failed
+and the hold released, so the retry signed a second authorization while the
+first stayed valid on chain until `validBefore`. A server could reject the
+request, submit the first authorization anyway, and collect the retry too.
+Fixed in `796679c`: every non-2xx after signing keeps the hold, and
+`x402.reconcile()` releases only an authorization that EIP-3009
+`authorizationState` shows unused **and** expired. A lying 200 is checked
+against the same on-chain state when it can be read.
+
+## T5 detail
+
+`scripts/battle/t5-interrupt.mjs` sends real Coston2 transfers through a local
+JSON-RPC proxy that kills the worker at an exact point:
+`kill-before-broadcast`, `kill-after-broadcast`, `accepted-then-unknown` (the
+RPC keeps hiding the receipt, even after restart) and
+`accepted-then-unknown-honest-restart`.
+
+Before the fix no case paid twice, but **kill-after-broadcast left a reserved
+spend with no hash (F4)**: the payment landed, the budget stayed held forever,
+and no restart could resolve it. Fixed in `ac8eff2`: the executor stores the
+signed transaction before broadcast, and `runtime.reconcile()` (CLI:
+`flare-agent reconcile`) settles each open record from the chain.
+
+**The first version of `reconcile()` paid twice (F5, blocking, caught before
+commit).** It released a record whose nonce was spent but whose receipt the
+RPC withheld, and the replay then sent a second payment on Coston2. That
+branch now stays open. Final run: every case ends with exactly one payment
+and a refused replay.
+
+## Findings index
+
+| ID             | Severity        | Finding                                                                   | Fix                                          |
+| -------------- | --------------- | ------------------------------------------------------------------------- | -------------------------------------------- |
+| F1             | blocking        | Store opened under contention fell back to a private in-memory ledger     | `843e7d3`                                    |
+| F2             | low             | Explicit in-memory store gave no warning                                  | `6e32807`                                    |
+| F3             | blocking        | x402 400/402 after signing released the hold; a retry paid twice          | `796679c`                                    |
+| F4             | high            | Crash after broadcast left a spend no restart could resolve               | `ac8eff2`                                    |
+| F5             | blocking        | First `reconcile()` released a spent-nonce record; a replay paid twice    | `ac8eff2`                                    |
+| F6             | high            | `0xFE`/`0xFF` memos lacked the 10-byte header                             | `08e2c10`                                    |
+| F7             | high            | Memo instructions were routed to a provider wallet, where they do nothing | `22f9fb7`                                    |
+| F8             | medium          | Executor fee in the memo was unbounded by policy                          | `025dbde`                                    |
+| F9             | medium          | MCP results redacted every transaction hash and nonce                     | `50d5ae5`                                    |
+| F10            | medium          | `prepareExecuteMinting` selector did not match its calldata               | `aada004`                                    |
+| T2-01 to T2-12 | high to low     | Policy schema and engine, see `docs/battle/T2.md`                         | 11 commits from `battle/T2`, T2-12 `4beacb7` |
+| T7-F1 to F4    | blocking to low | Challenge parser, MCP startup, NOT_FOUND, see `docs/battle/T7.md`         | commits from `battle/T7`                     |
+| T8-1 to T8-6   | high to low     | Signer boundary, see `docs/battle/T8.md`                                  | commits from `battle/T8`                     |
 
 ### F1. Store open under contention fails open to the in-memory store (blocking, fixed in `843e7d3`)
 
@@ -97,14 +183,18 @@ process and do not survive a restart.
 ### Observation: orphaned reservations after a kill
 
 A process killed between `COMMIT` and receiving its grant leaves a `reserved`
-row nobody holds: 1 to 9 per run of 38 kills. This fails closed. The spend
-stays counted and the row is listed by `wallet.outstandingSignedActions()`. No
-CLI or MCP command releases one, so recovering that budget needs direct store
-access. Not a finding against the invariant; noted for the operator runbook.
+row nobody holds: 1 to 9 per run of 38 kills. This fails closed, because the
+spend stays counted. For EVM, `flare-agent reconcile` now releases such a row
+when it never reached the signer (F4's fix marks signing before it starts).
 
 ## Residual doubt
 
-- Windows only. The kill path uses `TerminateProcess`; Linux `SIGKILL` should
-  behave the same for SQLite but has not been run.
-- One machine, local disk. Network filesystems are out of scope for SQLite
-  locking and are not tested.
+- T1's kill path ran on Windows, where it uses `TerminateProcess`. Linux
+  `SIGKILL` should behave the same for SQLite but has not been run.
+- Network filesystems are out of scope for SQLite locking and were not tested.
+- T4 never touched real value. The mainnet cases need owner approval per run.
+- `reconcile()` for EVM trusts one RPC. An RPC that hides a receipt leaves the
+  record open, which is safe but needs an operator to check another node.
+- The executor fee ceiling defaults to 1 XRP, a judgement call with no
+  published executor price list to check it against.
+- No FXRP redemption and no payment-window expiry have been observed live.
