@@ -63,6 +63,14 @@ upgrading; nothing else in a release can widen your agent's authority.
   direct-minting address, and preparation refuses rather than guesses when a
   network has none. `xrpl.requireSmartAccountDestination` accepts that
   address.
+- **MCP results hid every transaction hash from the agent.** Redaction
+  replaced any `0x` + 64-hex string, the shape of a private key, so
+  transaction hashes, action hashes, user-operation hashes, x402 nonces and
+  payment references all reached the agent as `[redacted]`. An agent could not
+  report or reconcile its own transaction. Found by the T6 soak. An exact
+  32-byte hex value under a field named for a public hash or nonce now passes
+  through. The same value under any other name, or inside free text, is still
+  redacted, and the T7 sentinel secret scan still finds nothing.
 - **Choosing the in-memory store now logs a warning.** `openStore({ kind:
   'memory' })` previously gave no sign that cumulative limits hold only within
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its

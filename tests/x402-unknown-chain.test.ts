@@ -11,7 +11,7 @@ import { PROOFRAILS_PAYTO, USDT0, basePolicy, buildHarness } from './helpers.js'
 
 const ENDPOINT = 'https://app.proofrails.com/v1/x402/premium';
 
-function base(network: string): X402PaymentRequirements {
+function base(network: `${string}:${string}`): X402PaymentRequirements {
   return {
     scheme: 'exact',
     network,

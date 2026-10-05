@@ -137,6 +137,31 @@ export function redactString(input: string): string {
     .replace(MNEMONIC_PATTERN, REDACTED);
 }
 
+/**
+ * Field names whose 32-byte hex value is public by definition: transaction,
+ * action and operation hashes, x402 authorization nonces and payment
+ * references. Redacting these (the 0x+64-hex rule cannot tell them from a
+ * private key) left an agent unable to see the hash of its own transaction, or
+ * the nonce it must reconcile (T6). The exemption applies only to an exact
+ * 32-byte hex value under one of these names; free text is still scrubbed.
+ */
+const PUBLIC_HEX32_KEYS = new Set(
+  [
+    'hash',
+    'transactionHash',
+    'txHash',
+    'blockHash',
+    'actionHash',
+    'userOperationHash',
+    'paymentReference',
+    'standardPaymentReference',
+    'transactionId',
+    'nonce',
+    'operationId',
+  ].map((key) => key.toLowerCase()),
+);
+const EXACT_HEX32 = /^0x[0-9a-fA-F]{64}$/;
+
 /** True when a key name looks like it holds a secret. */
 export function isSecretKey(key: string): boolean {
   return SECRET_KEY_PATTERN.test(key);
@@ -159,7 +184,13 @@ export function redact<T>(value: T, depth = 0): T {
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = isSecretKey(key) ? REDACTED : redact(entry, depth + 1);
+    out[key] = isSecretKey(key)
+      ? REDACTED
+      : typeof entry === 'string' &&
+          PUBLIC_HEX32_KEYS.has(key.toLowerCase()) &&
+          EXACT_HEX32.test(entry)
+        ? entry
+        : redact(entry, depth + 1);
   }
   return out as unknown as T;
 }

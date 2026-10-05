@@ -158,3 +158,33 @@ describe('FLARE-RT-004: nested records retain no secret value', () => {
     expect(redactString(value)).toBe(value);
   });
 });
+
+describe('redact: public 32-byte hashes survive (T6)', () => {
+  const HASH = `0x${'ab'.repeat(32)}`;
+
+  it('keeps a transaction hash, action hash, nonce and payment reference under their own names', () => {
+    const out = redact({
+      transactionHash: HASH,
+      actionHash: HASH,
+      nonce: HASH,
+      paymentReference: HASH,
+      receipt: { blockHash: HASH, hash: HASH },
+    });
+    expect(out).toEqual({
+      transactionHash: HASH,
+      actionHash: HASH,
+      nonce: HASH,
+      paymentReference: HASH,
+      receipt: { blockHash: HASH, hash: HASH },
+    });
+  });
+
+  it('still redacts the same shape under any other name, and in free text', () => {
+    const out = redact({ value: HASH, note: `key ${HASH}`, privateKey: HASH });
+    expect(out).toEqual({
+      value: REDACTED,
+      note: `key ${REDACTED}`,
+      privateKey: REDACTED,
+    });
+  });
+});
