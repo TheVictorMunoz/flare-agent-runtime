@@ -134,7 +134,11 @@ suite('live: Smart Account 0xFF memo instruction on Coston2', () => {
             {
               target: settings.fAsset,
               value: 0n,
-              data: encodeFunctionData({ abi: ERC20_ABI, functionName: 'transfer', args: [sink, 1n] }),
+              data: encodeFunctionData({
+                abi: ERC20_ABI,
+                functionName: 'transfer',
+                args: [sink, 1n],
+              }),
             },
           ],
         ],

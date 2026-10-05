@@ -13,13 +13,7 @@ import type { X402PaymentAction } from '../src/actions/types.js';
 import { normalizeChallenge, validateRequirements } from '../src/x402/challenge.js';
 import { X402Client } from '../src/x402/client.js';
 import type { X402PaymentRequirements } from '../src/x402/types.js';
-import {
-  PROOFRAILS_PAYTO,
-  USDT0,
-  basePolicy,
-  buildHarness,
-  publicTestDns,
-} from './helpers.js';
+import { PROOFRAILS_PAYTO, USDT0, basePolicy, buildHarness, publicTestDns } from './helpers.js';
 
 const ENDPOINT = 'https://pay.example/v1/resource';
 
