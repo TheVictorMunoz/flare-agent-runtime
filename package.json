@@ -69,13 +69,13 @@
     "@types/node": "^22.15.0",
     "@typescript-eslint/eslint-plugin": "^8.46.0",
     "@typescript-eslint/parser": "^8.46.0",
-    "@vitest/coverage-v8": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.11",
     "@x402/core": "^2.22.0",
     "eslint": "^9.39.0",
     "prettier": "^3.6.2",
     "tsx": "^4.20.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.11"
   },
   "keywords": [
     "flare",
