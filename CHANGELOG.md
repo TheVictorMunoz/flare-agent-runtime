@@ -144,6 +144,18 @@ before upgrading.
 
 ### Fixed
 
+- **The declared Node floor was wrong (T9-1).** `engines` said 22.5.0, where
+  the first import fails inside xrpl, and on 22.12 `node:sqlite` still needs a
+  flag. The floor is now 22.13.0.
+- **The first tagged release would have failed to publish (T9-3).** npm
+  rejects a provenance publish without a matching `repository`; it is now
+  declared.
+- **CommonJS TypeScript consumers type-checked an import Node refuses
+  (T9-2).** Type declarations now sit inside the `import` condition.
+- **The README walk-through did not work from a fresh install (T9-5)**, and
+  the shipped `SKILL.md` named three removed MCP tools. Both are corrected and
+  the README policy and action are now tested.
+- **A release dry run never ran `npm publish --dry-run` (T9-4).**
 - **Malformed x402 challenges crashed the client (T7-F2)**, sometimes after the
   payment record was written. They are now rejected as invalid challenges.
 - **`flare-agent mcp` exited before answering a request (T7-F3).**
