@@ -56,6 +56,7 @@ export class FlareClient {
   readonly ftso: FtsoReader;
   private readonly rpcUrl: string;
   private readonly tokenCache = new Map<string, TokenMetadata>();
+  private readonly policyMetadataCache = new Map<string, { decimals: number; symbol?: string }>();
 
   constructor(network: FlareNetworkName, options: { rpcUrl?: string } = {}) {
     const config = networkConfig(network);
@@ -136,6 +137,41 @@ export class FlareClient {
       decimals: Number(decimals),
     };
     this.tokenCache.set(key, metadata);
+    return metadata;
+  }
+
+  /**
+   * Decimals and symbol read from the token contract, for policy.
+   *
+   * Unlike `getTokenMetadata`, nothing here falls back to a guess: a token
+   * whose `decimals()` cannot be read is reported as such, so the policy engine
+   * treats it as unpriced rather than valuing it at an assumed 18 (T2-02).
+   */
+  async readTokenPolicyMetadata(
+    token: Address,
+  ): Promise<{ decimals: number; symbol?: string } | undefined> {
+    const key = token.toLowerCase();
+    const cached = this.policyMetadataCache.get(key);
+    if (cached) return cached;
+    let decimals: number;
+    try {
+      decimals = Number(
+        await this.publicClient.readContract({
+          address: token,
+          abi: ERC20_ABI,
+          functionName: 'decimals',
+        }),
+      );
+    } catch {
+      return undefined;
+    }
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return undefined;
+    const symbol = await this.publicClient
+      .readContract({ address: token, abi: ERC20_ABI, functionName: 'symbol' })
+      .then((value) => String(value))
+      .catch(() => undefined);
+    const metadata = { decimals, ...(symbol ? { symbol } : {}) };
+    this.policyMetadataCache.set(key, metadata);
     return metadata;
   }
 

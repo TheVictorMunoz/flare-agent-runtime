@@ -15,10 +15,26 @@ import type { Clock } from '../core/clock.js';
 import type { Hex, PolicyDecision, RiskClass } from '../core/types.js';
 import type { SpendLimitWindow } from '../persistence/types.js';
 import { usdToMicros } from '../persistence/accounting.js';
+import { networkConfig } from '../flare/chains.js';
 import { assetKeyFor, type PriceResolver } from './price.js';
 import type { Policy } from './schema.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * ERC-20 entry points that move or grant tokens.
+ *
+ * A `contract_call` is valued by the native coin it attaches, so the same
+ * calldata sent as a raw call would move tokens with no asset, recipient or
+ * spending rule applied (T2-01). These must go through `token_transfer` and
+ * `token_approve`, which value the token itself.
+ */
+const ERC20_VALUE_SELECTORS: ReadonlyMap<string, string> = new Map([
+  ['0xa9059cbb', 'transfer(address,uint256)'],
+  ['0x095ea7b3', 'approve(address,uint256)'],
+  ['0x23b872dd', 'transferFrom(address,address,uint256)'],
+  ['0x39509351', 'increaseAllowance(address,uint256)'],
+]);
 
 export interface SimulationSummary {
   ok: boolean;
@@ -73,10 +89,41 @@ export interface Evaluation {
 interface ValueSummary {
   assetKey: string;
   amount: string;
-  decimals: number;
+  /**
+   * Decimals of the moved asset. Undefined when the caller did not establish
+   * them, in which case the value is unpriced and USD limits fail closed.
+   */
+  decimals: number | undefined;
   symbol?: string | undefined;
   /** Extra native value attached alongside the primary asset. */
   nativeValue?: string;
+}
+
+/** An asset list entry that is neither an asset key nor an address: a symbol. */
+function isSymbolEntry(entry: string): boolean {
+  return !entry.includes(':') && !/^0x[0-9a-fA-F]{40}$/.test(entry);
+}
+
+function movesToken(action: AgentAction): boolean {
+  return (
+    action.type === 'token_transfer' ||
+    action.type === 'token_approve' ||
+    action.type === 'x402_payment'
+  );
+}
+
+/**
+ * Whole XRP, as the policy's decimal string, to drops, rounding down.
+ *
+ * Exact integer arithmetic. Before T2-11 this went through a float and
+ * Math.round, so a cap of 0.0000015 XRP admitted 2 drops, and a large cap
+ * could round up past what the owner wrote. Rounding down is exact for the
+ * comparison it feeds: an integer number of drops is at most a cap if and only
+ * if it is at most the cap's floor.
+ */
+export function xrpToDrops(xrp: string): bigint {
+  const [whole = '0', fraction = ''] = xrp.split('.');
+  return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, '0').slice(0, 6));
 }
 
 function lower(value: string | undefined): string {
@@ -97,21 +144,35 @@ function matchesDomain(host: string, allowed: readonly string[]): boolean {
   });
 }
 
+/**
+ * The native coin, named by its symbol as well as its asset key, so that an
+ * owner who writes `assets.blocked: [FLR]` blocks FLR (T2-06).
+ */
+function nativeValueOf(network: Parameters<typeof networkConfig>[0], amount: string): ValueSummary {
+  return {
+    assetKey: assetKeyFor(network),
+    amount,
+    decimals: 18,
+    symbol: networkConfig(network).nativeSymbol,
+  };
+}
+
 /** Value an action moves, for accounting and per-asset limits. */
 export function valueOf(action: AgentAction): ValueSummary {
   switch (action.type) {
     case 'native_transfer':
-      return { assetKey: assetKeyFor(action.network), amount: action.amount, decimals: 18 };
+      return nativeValueOf(action.network, action.amount);
     case 'token_transfer':
     case 'token_approve':
+      // No default: assuming 18 priced a 6-decimal stablecoin 10^12 too low (T2-02).
       return {
         assetKey: assetKeyFor(action.network, action.token),
         amount: action.amount,
-        decimals: action.decimals ?? 18,
+        decimals: action.decimals,
         symbol: action.symbol,
       };
     case 'contract_call':
-      return { assetKey: assetKeyFor(action.network), amount: action.value, decimals: 18 };
+      return nativeValueOf(action.network, action.value);
     case 'vault_deposit':
     case 'vault_withdraw':
     case 'vault_redeem':
@@ -140,7 +201,7 @@ export function valueOf(action: AgentAction): ValueSummary {
         nativeValue: action.value,
       };
     case 'smart_account_execute':
-      return { assetKey: assetKeyFor(action.network), amount: action.value, decimals: 18 };
+      return nativeValueOf(action.network, action.value);
     case 'fcc_invoke':
       return { assetKey: 'fcc:none', amount: '0', decimals: 0 };
     default: {
@@ -262,6 +323,13 @@ export class PolicyEngine {
       const allowed = this.policy.x402.allowedNetworks;
       if (allowed.length > 0 && !matchesList(action.caip2, allowed)) {
         reasons.push(`x402 network ${action.caip2} is not in x402.allowedNetworks`);
+      } else if (action.network === 'unknown' && !matchesList(action.caip2, allowed)) {
+        // `networks` is the set the agent may touch at all, and it can only name
+        // Flare chains. A chain outside it needs the owner to list it by CAIP-2
+        // in x402.allowedNetworks; an empty list is not that opt-in (T2-04).
+        reasons.push(
+          `x402 network ${action.caip2} is not a policy network; list it in x402.allowedNetworks to allow it`,
+        );
       }
       // When the challenge lands on a known Flare chain, the global network
       // allowlist applies too.
@@ -297,8 +365,21 @@ export class PolicyEngine {
       }
     }
 
+    // A blocklist that names assets by symbol cannot be checked against a token
+    // whose symbol was not established: the MCP surface never supplies one, so
+    // before T2-06 `blocked: [WFLR]` did not stop a WFLR transfer. Fail closed.
+    const symbolEntries = this.policy.assets.blocked.filter(isSymbolEntry);
+    if (symbolEntries.length > 0 && !value.symbol && movesToken(action)) {
+      reasons.push(
+        `assets.blocked names ${symbolEntries.join(', ')} by symbol and this token's symbol could not be established`,
+      );
+      return;
+    }
+
+    // Absent means no restriction by asset. A listed allowlist, even an empty
+    // one, is the complete set: before T2-07 `allowed: []` meant "anything".
     const allowed = this.policy.assets.allowed;
-    if (!allowed || allowed.length === 0) return;
+    if (!allowed) return;
     // Actions that move no asset are not subject to the asset allowlist.
     if (action.type === 'fcc_invoke') return;
     if (BigInt(value.amount) === 0n && !value.nativeValue) return;
@@ -359,6 +440,14 @@ export class PolicyEngine {
         signature = action.signature;
         selector = action.selector;
         undecodable = action.undecodable === true;
+        {
+          const erc20 = ERC20_VALUE_SELECTORS.get(lower(action.selector));
+          if (erc20) {
+            reasons.push(
+              `contract_call carries ERC-20 ${erc20} calldata; send it as token_transfer or token_approve so asset, recipient and spending limits apply`,
+            );
+          }
+        }
         break;
       case 'vault_deposit':
       case 'vault_withdraw':
@@ -370,7 +459,12 @@ export class PolicyEngine {
       case 'token_transfer':
       case 'token_approve':
         // ERC-20 movements are governed by the asset and recipient rules; the
-        // token contract itself is not a generic call target.
+        // token contract itself is not a generic call target, so
+        // contracts.default does not apply. An address the owner put on
+        // contracts.block is still never called (T2-08).
+        if (matchesList(action.token, this.policy.contracts.block)) {
+          reasons.push(`contract ${action.token} is on the blocked contracts list`);
+        }
         return;
       case 'fasset_reserve_collateral':
       case 'fasset_execute_minting':
@@ -413,9 +507,12 @@ export class PolicyEngine {
 
     const methodAllowed = rule.methods.some((method) => {
       if (method === '*') return true;
-      if (method.toLowerCase() === lower(signature)) return true;
-      // Allow listing by raw selector too.
-      return method.toLowerCase() === lower(selector);
+      // Solidity names are case-sensitive: `Deposit(uint256)` is a different
+      // function with a different selector from `deposit(uint256)`. Before T2-09
+      // this compared case-insensitively, so listing one admitted the other.
+      if (signature !== undefined && method === signature) return true;
+      // Allow listing by raw selector too. Hex, so case does not matter.
+      return /^0x[0-9a-fA-F]{8}$/.test(method) && method.toLowerCase() === lower(selector);
     });
 
     if (!methodAllowed) {
@@ -552,7 +649,7 @@ export class PolicyEngine {
     }
     this.checkExecutorFees(action, rules.maxExecutorFeeDrops, reasons);
     if (rules.maxAmountXrp) {
-      const maxDrops = BigInt(Math.round(Number(rules.maxAmountXrp) * 1_000_000));
+      const maxDrops = xrpToDrops(rules.maxAmountXrp);
       if (BigInt(action.amountDrops) > maxDrops) {
         reasons.push(
           `XRPL amount ${action.amountDrops} drops exceeds xrpl.maxAmountXrp ${rules.maxAmountXrp} XRP`,
@@ -634,6 +731,8 @@ export class PolicyEngine {
   private async resolvePrice(action: AgentAction, value: ValueSummary): Promise<string | null> {
     if (action.type === 'fcc_invoke') return '0';
     if (BigInt(value.amount) === 0n) return '0';
+    // A token whose decimals were not established cannot be valued.
+    if (value.decimals === undefined) return null;
     return this.priceResolver.resolveUsd({
       assetKey: value.assetKey,
       symbol: value.symbol,
@@ -688,7 +787,8 @@ export class PolicyEngine {
       }
     }
 
-    const assetLimits = this.policy.spending.perAsset[value.assetKey];
+    // Policy keys are folded to lowercase at parse time (T2-03).
+    const assetLimits = this.policy.spending.perAsset[value.assetKey.toLowerCase()];
     if (assetLimits?.perTransactionUnits) {
       if (BigInt(value.amount) > BigInt(assetLimits.perTransactionUnits)) {
         reasons.push(
@@ -744,7 +844,7 @@ export class PolicyEngine {
       }
     }
 
-    const unitThreshold = rules.requiredAboveUnits[value.assetKey];
+    const unitThreshold = rules.requiredAboveUnits[value.assetKey.toLowerCase()];
     if (unitThreshold && BigInt(value.amount) > BigInt(unitThreshold)) {
       approvalReasons.push(
         `amount ${value.amount} is above the approval threshold of ${unitThreshold} base units for ${value.assetKey}`,
@@ -787,7 +887,7 @@ export class PolicyEngine {
 
   private buildAssetWindows(assetKey: string): SpendLimitWindow[] {
     const windows: SpendLimitWindow[] = [];
-    const limits = this.policy.spending.perAsset[assetKey];
+    const limits = this.policy.spending.perAsset[assetKey.toLowerCase()];
     if (limits?.dailyUnits) {
       windows.push({
         windowMs: DAY_MS,
@@ -805,9 +905,7 @@ export class PolicyEngine {
     if (assetKey === 'xrpl:XRP' && this.policy.xrpl.dailyAmountXrp) {
       windows.push({
         windowMs: DAY_MS,
-        maxUnits: BigInt(
-          Math.round(Number(this.policy.xrpl.dailyAmountXrp) * 1_000_000),
-        ).toString(),
+        maxUnits: xrpToDrops(this.policy.xrpl.dailyAmountXrp).toString(),
         label: 'xrpl.dailyAmountXrp',
       });
     }

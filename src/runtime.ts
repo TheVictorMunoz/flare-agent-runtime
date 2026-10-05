@@ -273,9 +273,33 @@ export class FlareAgentRuntime {
     return normalizeAction(input);
   }
 
+  /**
+   * Normalize, then establish token decimals and symbol from the chain.
+   *
+   * Policy values an ERC-20 movement from its decimals, and an agent cannot be
+   * trusted to state them: the MCP surface does not even accept them. Before
+   * T2-02 a missing value was assumed to be 18, which priced a 6-decimal
+   * stablecoin 10^12 too low and let it past every USD limit. The chain is
+   * authoritative and overrides anything the caller supplied. A token on
+   * another network, or one whose decimals() cannot be read, is left without
+   * decimals and the engine treats it as unpriced.
+   */
+  async prepareForPolicy(input: ActionInput | AgentAction): Promise<AgentAction> {
+    const action = this.prepare(input);
+    if (action.type !== 'token_transfer' && action.type !== 'token_approve') return action;
+    if (action.network !== this.network) return action;
+    const metadata = await this.flare.readTokenPolicyMetadata(action.token);
+    if (!metadata) return action;
+    return {
+      ...action,
+      decimals: metadata.decimals,
+      ...(metadata.symbol ? { symbol: metadata.symbol } : {}),
+    };
+  }
+
   /** Normalize, and for EVM actions also report the transaction that would be sent. */
   async prepareDetailed(input: ActionInput | AgentAction): Promise<PrepareResult> {
-    const action = this.prepare(input);
+    const action = await this.prepareForPolicy(input);
     if (!isEvmAction(action)) {
       return { action, actionHash: actionHash(action) };
     }
@@ -312,7 +336,7 @@ export class FlareAgentRuntime {
     input: ActionInput | AgentAction,
     context: EvaluationContext = {},
   ): Promise<Evaluation> {
-    const action = this.prepare(input);
+    const action = await this.prepareForPolicy(input);
     let simulation = context.simulation;
     if (!simulation && isEvmAction(action) && this.policy.simulation.requireForEvmWrites) {
       const from = await this.evmAddressOrZero(action);
@@ -333,7 +357,7 @@ export class FlareAgentRuntime {
     input: ActionInput | AgentAction,
     options: ExecuteOptions = {},
   ): Promise<ExecuteResult> {
-    const action = this.prepare(input);
+    const action = await this.prepareForPolicy(input);
 
     if (action.domain === 'xrpl') {
       return this.executeXrpl(action, options);

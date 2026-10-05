@@ -5,8 +5,13 @@
  * strictly, and thereafter treated as immutable by the runtime. Nothing on the
  * agent-facing surface can mutate it — see `docs/security.md`.
  *
- * Every list defaults to the restrictive interpretation: an absent allowlist for
- * contracts means "no contracts", not "all contracts".
+ * Not every default is restrictive, and the difference matters when a section
+ * is omitted. Contracts default to deny, undecodable calldata, failed
+ * simulations and private network targets are refused, and gas, XRPL fee and
+ * x402 validity windows carry ceilings. But recipients default to allow, and
+ * x402, XRPL and FCC are enabled with empty allowlists that mean "any". Those
+ * are bounded only by the spending limits, networks and assets the owner
+ * writes. Every default is argued in `docs/battle/T2.md`.
  */
 
 import { z } from 'zod';
@@ -18,6 +23,51 @@ const baseUnits = z.string().regex(/^\d+$/, 'must be a non-negative integer of b
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'must be a 0x-prefixed 20-byte address');
 
 const networkName = z.enum(['flare', 'coston2', 'songbird', 'coston']);
+
+/** `<network>:native`, `<network>:<token address>` or `xrpl:XRP`, in any letter case. */
+const ASSET_KEY = /^(?:(?:flare|coston2|songbird|coston):(?:native|0x[0-9a-f]{40})|xrpl:xrp)$/i;
+const TOKEN_ADDRESS_KEY = /^0x[0-9a-f]{40}$/i;
+
+/**
+ * A record keyed by asset, validated and folded to lowercase.
+ *
+ * Before T2-03 these keys were free strings matched case-sensitively against
+ * the engine's lowercase asset key. A checksummed token address, `xrpl:xrp` or
+ * `flare:USDT0` parsed cleanly and the limit it named was never applied. A key
+ * that cannot name an asset is now a policy error, and two spellings of one
+ * key are rejected rather than one silently winning.
+ */
+function assetKeyedRecord<T extends z.ZodTypeAny>(value: T, pattern: RegExp, expected: string) {
+  return z
+    .record(z.string(), value)
+    .superRefine((record, ctx) => {
+      const seen = new Map<string, string>();
+      for (const key of Object.keys(record)) {
+        if (!pattern.test(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `key must be ${expected}`,
+          });
+        }
+        const folded = key.toLowerCase();
+        const previous = seen.get(folded);
+        if (previous !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `duplicates key ${previous}`,
+          });
+        }
+        seen.set(folded, key);
+      }
+    })
+    .transform((record) =>
+      Object.fromEntries(Object.entries(record).map(([key, entry]) => [key.toLowerCase(), entry])),
+    );
+}
+
+const ASSET_KEY_TEXT = '<network>:native, <network>:<token address> or xrpl:XRP';
 
 /** Per-asset deterministic limits that need no oracle. */
 const assetLimitSchema = z
@@ -80,7 +130,7 @@ export const policySchema = z
         dailyUsd: decimalString.optional(),
         totalUsd: decimalString.optional(),
         /** Deterministic unit limits keyed by `<network>:native` or `<network>:<token>`. */
-        perAsset: z.record(z.string(), assetLimitSchema).default({}),
+        perAsset: assetKeyedRecord(assetLimitSchema, ASSET_KEY, ASSET_KEY_TEXT).default({}),
       })
       .strict()
       .default({ perAsset: {} }),
@@ -142,7 +192,11 @@ export const policySchema = z
         enabled: z.boolean().default(true),
         maxPaymentUsd: decimalString.optional(),
         /** Deterministic cap keyed by lowercase token address. */
-        maxPaymentUnits: z.record(z.string(), baseUnits).default({}),
+        maxPaymentUnits: assetKeyedRecord(
+          baseUnits,
+          TOKEN_ADDRESS_KEY,
+          'a 0x token address',
+        ).default({}),
         allowedDomains: z.array(z.string().min(1)).default([]),
         allowedRecipients: z.array(address).default([]),
         allowedFacilitators: z.array(address).default([]),
@@ -229,20 +283,26 @@ export const policySchema = z
       .object({
         requiredAboveUsd: decimalString.optional(),
         /** Unit thresholds keyed by `<network>:native` or `<network>:<token>`. */
-        requiredAboveUnits: z.record(z.string(), baseUnits).default({}),
+        requiredAboveUnits: assetKeyedRecord(baseUnits, ASSET_KEY, ASSET_KEY_TEXT).default({}),
         /** Action types that always need a human. */
         requireForActionTypes: z.array(z.string().min(1)).default([]),
         /** How long a created approval stays valid. */
         expiryMinutes: z.number().int().positive().default(30),
-        /** Require approval when no USD price could be resolved. */
-        requireWhenUnpriced: z.boolean().default(false),
+        /**
+         * With `requiredAboveUsd` set, require approval when no USD price could
+         * be resolved. Defaults to true: an action whose value is unknown cannot
+         * be shown to sit under the threshold. Before T2-05 it defaulted to
+         * false, so a threshold the owner wrote silently waved through every
+         * unpriced action. Set it to false explicitly to accept that.
+         */
+        requireWhenUnpriced: z.boolean().default(true),
       })
       .strict()
       .default({
         requiredAboveUnits: {},
         requireForActionTypes: [],
         expiryMinutes: 30,
-        requireWhenUnpriced: false,
+        requireWhenUnpriced: true,
       }),
 
     simulation: z
