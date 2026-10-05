@@ -10,7 +10,43 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ## [Unreleased]
 
+The October 2026 battle test (`docs/battle-test-findings.md`) found and fixed
+the entries below marked T1 to T9. Read **Security** and **Security defaults**
+before upgrading.
+
 ### Security
+
+- **A grant kept a live reference to the caller's action (T8-1).** Changing
+  the action object after `authorize()` changed what the signing check
+  compared against, so a grant for 1 wei signed a 1000-unit transfer to a
+  different recipient. `authorize()` now works on a frozen deep copy, the grant
+  is frozen, and execution uses `grant.action`.
+- **A pre-built action could tell policy one thing and sign another (T8-2).**
+  `selector`, `signature`, vault arguments and `chainId` were trusted as given:
+  an unlimited `approve` passed as an allowlisted `deposit`, and a coston2
+  action was signed for chain 14. They are now checked against the calldata and
+  the network before evaluation.
+- **An x402 challenge could steer the signature to an unevaluated chain (T7-F1,
+  T8-3).** A network such as `solana:114` or `eip155:0x72` skipped the network
+  allowlist and was signed for whatever chain `parseInt` produced. Only
+  canonical `eip155:<id>` is accepted, and the wallet refuses typed data whose
+  network and chain id disagree.
+- **One owner approval could be redeemed twice (T8-4).** Consumption read and
+  then wrote, so two concurrent `authorize()` calls both redeemed it. Both
+  stores now consume atomically. A custom `Store` must implement
+  `consumeApproval()`.
+- **`release()` after signing refunded the budget (T8-5).** It now records
+  `needs_reconciliation` and keeps the hold.
+- **Typed-data `types` and extra domain keys were not bound (T8-6).** Signing
+  now requires the canonical EIP-3009 struct and exactly four domain keys.
+- **ERC-20 calldata sent as a raw `contract_call` skipped every token limit
+  (T2-01).** It is now denied; use `token_transfer` and `token_approve`.
+- **ERC-20 movements were valued at an assumed 18 decimals (T2-02).** Over MCP
+  that valued 1,000,000 USD₮0 at $0.000001. The runtime reads decimals from the
+  token; unknown decimals mean unpriced, which USD limits deny.
+- **x402 tokens with unknown decimals were valued at 6 (T2-12).** They are now
+  unpriced unless the owner declares `tokenDecimals` or the chain can be read.
+
 
 - **A worker that opened the SQLite store under contention could silently
   enforce limits against an empty private ledger.** `openStore` caught every
@@ -76,7 +112,44 @@ upgrading; nothing else in a release can widen your agent's authority.
   one process. Battle test T1 (F2) ran eight processes on it, each enforcing its
   own $100 limit, for $400 reserved without a word.
 
+### Security defaults
+
+- **`approval.requireWhenUnpriced` defaults to `true` (T2-05).**
+- **Unit-limit keys are validated and lowercased (T2-03).** A checksummed
+  address or `xrpl:xrp` key was silently never enforced. A key that cannot name
+  an asset is now a policy error, so an old policy may refuse to load.
+- **x402 on a chain outside `networks` needs `x402.allowedNetworks` (T2-04).**
+- **`assets.blocked` entries given by symbol now bind (T2-06)**, and an
+  explicit `assets.allowed: []` allows nothing (T2-07).
+- **`contracts.block` covers the token contract of a token transfer or approval
+  (T2-08)**, and allowed method signatures match case-sensitively (T2-09).
+- **USD values round up to the micro-dollar and XRP caps convert to drops
+  exactly (T2-10, T2-11).** Each let a value one unit over a cap through.
+
+
+- **New `xrpl.maxExecutorFeeDrops`, default 1 XRP.** The executor fee sits in
+  the Smart Account memo header the agent builds, so nothing bounded what an
+  agent could hand an executor. The policy now decodes the fee from the memo
+  bytes that are signed, not from the instruction summary, and denies a fee
+  above the ceiling, a fee larger than the payment that carries it, a summary
+  whose declared fee no memo carries, and an `FE` memo that is not 42 bytes.
+  An owner whose executor charges more than 1 XRP must raise the ceiling.
+
+
+- `ExternalChainSigner.chain` narrowed from `'xrpl' | 'btc' | 'doge'` to
+  `'xrpl'`. This does not widen any authority; it removes an overclaim. The PMW
+  contract reports only `XRP` and `EVM` key types, PMW documentation names XRPL
+  and BTC with BTC unsupported on chain, and DOGE appeared in neither. No
+  adapter ships, so nothing implements this interface today.
+
 ### Fixed
+
+- **Malformed x402 challenges crashed the client (T7-F2)**, sometimes after the
+  payment record was written. They are now rejected as invalid challenges.
+- **`flare-agent mcp` exited before answering a request (T7-F3).**
+- **`approval_get` and `workflow_get` returned a protocol error for a missing
+  id (T7-F4).** They now return `NOT_FOUND`.
+
 
 - **Smart Account `0xFE` and `0xFF` memos were missing their 10-byte header,
   so the MasterAccountController would have rejected every one.** Both opcodes
@@ -108,34 +181,6 @@ upgrading; nothing else in a release can widen your agent's authority.
   nonce with no receipt, is reported and left open, because releasing it
   would let a replay pay twice.
 
-### Security defaults
-
-- **New `xrpl.maxExecutorFeeDrops`, default 1 XRP.** The executor fee sits in
-  the Smart Account memo header the agent builds, so nothing bounded what an
-  agent could hand an executor. The policy now decodes the fee from the memo
-  bytes that are signed, not from the instruction summary, and denies a fee
-  above the ceiling, a fee larger than the payment that carries it, a summary
-  whose declared fee no memo carries, and an `FE` memo that is not 42 bytes.
-  An owner whose executor charges more than 1 XRP must raise the ceiling.
-
-### Changed
-
-- **FCC and PMW are paused and are no longer supported integrations.** The FCC
-  adapter moved from the package root to `flare-agent-runtime/experimental`,
-  which carries no compatibility promise. Its three MCP tools
-  (`fcc_get_extension_info`, `fcc_invoke`, `fcc_wait_for_result`) were removed,
-  so an agent can no longer reach it. `runtime.registerFccExtension` and
-  `runtime.fcc()` are unchanged for direct callers. The exposed MCP tool count
-  goes from 34 to 31, then to 32 with `fassets_prepare_minting_payment`.
-
-  FCC is still moving upstream: no Flare mainnet deployment, contract source not
-  public, no published audit, specification behind the implementation, cosigner
-  gate inert on both testnets. A live probe of two Flare-run Coston2 proxies also
-  found the adapter's assumed `POST /invoke` route absent (404 on both); the real
-  invocation route is `POST /direct`. Its route table was a guess and the guess
-  was wrong, which is the argument for pausing rather than shipping it.
-
-### Added
 
 - **`FAssets.prepareMintingPayment`**, the step that turns a collateral
   reservation into the XRPL payment that completes a mint. The runtime could
@@ -156,13 +201,22 @@ upgrading; nothing else in a release can widen your agent's authority.
   reading the code. Fourteen offline tests now cover the minting payment,
   reservation and redemption paths.
 
-### Security defaults
+### Changed
 
-- `ExternalChainSigner.chain` narrowed from `'xrpl' | 'btc' | 'doge'` to
-  `'xrpl'`. This does not widen any authority; it removes an overclaim. The PMW
-  contract reports only `XRP` and `EVM` key types, PMW documentation names XRPL
-  and BTC with BTC unsupported on chain, and DOGE appeared in neither. No
-  adapter ships, so nothing implements this interface today.
+- **FCC and PMW are paused and are no longer supported integrations.** The FCC
+  adapter moved from the package root to `flare-agent-runtime/experimental`,
+  which carries no compatibility promise. Its three MCP tools
+  (`fcc_get_extension_info`, `fcc_invoke`, `fcc_wait_for_result`) were removed,
+  so an agent can no longer reach it. `runtime.registerFccExtension` and
+  `runtime.fcc()` are unchanged for direct callers. The exposed MCP tool count
+  goes from 34 to 31, then to 32 with `fassets_prepare_minting_payment`.
+
+  FCC is still moving upstream: no Flare mainnet deployment, contract source not
+  public, no published audit, specification behind the implementation, cosigner
+  gate inert on both testnets. A live probe of two Flare-run Coston2 proxies also
+  found the adapter's assumed `POST /invoke` route absent (404 on both); the real
+  invocation route is `POST /direct`. Its route table was a guess and the guess
+  was wrong, which is the argument for pausing rather than shipping it.
 
 ## [0.1.0] - 2026-08-16
 
