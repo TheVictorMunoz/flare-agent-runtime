@@ -231,13 +231,15 @@ suite('live: Coston2 signed execution', () => {
     })) as bigint;
 
     const result = await runtime.execute(
+      // An ERC-20 movement goes through token_transfer, so asset, recipient
+      // and spending limits apply. The same calldata as a raw contract_call is
+      // now denied (battle test T2-01).
       {
-        type: 'contract_call',
+        type: 'token_transfer',
         network: 'coston2',
-        contract: wnat,
-        abi: ['function transfer(address to, uint256 amount) returns (bool)'],
-        functionName: 'transfer',
-        args: [SINK, 50_000_000_000_000_000n],
+        token: wnat,
+        recipient: SINK,
+        amount: 50_000_000_000_000_000n,
       },
       { idempotencyKey: 'evm-erc20-1' },
     );
