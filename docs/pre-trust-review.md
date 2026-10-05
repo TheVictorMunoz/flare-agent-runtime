@@ -74,9 +74,14 @@ full path against Coston2 and verifies every result by reading the chain:
 LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live
 ```
 
-**Still open:** no transaction has been broadcast on Flare *mainnet*, and no
-broadcast has been deliberately interrupted between signing and inclusion, so the
-`needs_reconciliation` path for EVM remains untested against reality.
+**Still open:** no transaction has been broadcast on Flare *mainnet*.
+
+**Closed 2026-10-05 by battle test T5:** broadcasts were interrupted on Coston2
+at exact points with real `SIGKILL`s through a fault-injecting RPC proxy. That
+found a crash window with no stored hash, fixed by persisting the signed
+transaction before broadcast and adding `runtime.reconcile()`. After the fix
+every case ends with exactly one payment on chain and every replay refused
+(`scripts/battle/t5-interrupt.mjs`).
 
 ### B3. The signer boundary needs an adversarial review — STILL OPEN
 
@@ -151,7 +156,17 @@ built would have been rejected. Fixed, with a conformance test against
 `@flarenetwork/smart-accounts-encoder`. Still not accepted by a live executor;
 that waits on an end-to-end run.
 
-### I2. FXRP minting has never completed — NOT BLOCKED, the counterparties are live
+**Live, 2026-10-05:** an `0xFF` instruction built by this runtime executed on
+Coston2 (`LIVE_SMART_ACCOUNT_MEMO_TESTS=true`). The route, read from the
+deployed contracts, is FAssets direct minting: an XRPL payment to the
+AssetManager's direct-minting address with the memo mints FXRP into the
+sender's personal account, and `MemoInstructionsFacet.handleMintedFAssets`
+executes it. XRPL tx
+`A6048CB36CFC171BF6491573493D2A8B47D0085D8F61207A83309A24AE542CFC`, 810-byte
+memo; the account nonce went 0 to 1 and the user operation's FXRP transfer
+landed, 122 seconds after payment.
+
+### I2. FXRP minting has never completed — CLOSED 2026-10-04
 
 Collateral reservation is prepared and policy-evaluated against live Coston2
 state. Nothing beyond that has run. The workflow crash-safety tests use synthetic
@@ -188,10 +203,18 @@ reference travels as bare uppercase hex with no `0x` prefix under MemoType
 Also on 2026-09-29: FAssets had **no offline test coverage at all** before this,
 only the opt-in live Coston2 test. It now has 14 offline tests.
 
-**Still needed, and this is the whole of what is left:** a funded Coston2 key for
-the reservation fee and testnet XRP to pay the agent inside the payment window,
-then an actual mint. Nothing about behaviour under real cross-chain timing, or
-when the payment window expires, is known yet. No mint has been executed.
+**Closed 2026-10-04.** One lot was minted end to end through the runtime
+(`LIVE_FASSETS_MINT_TESTS=true`, `tests/live/fassets-mint.test.ts`):
+
+- collateral reserved on Coston2, tx
+  `0xf6684446730a44387096d2251493df5d4c7341bf53643ff248eba06227ccf6f1`,
+  reservation 60730636, fee 2.09 C2FLR;
+- the agent paid 10.025 XRP on the XRPL testnet with the payment reference,
+  tx `A5C1CF84A49F88456269FECE168A4D0D9B5CA2D0D0D8F0D3DA102EA536286646`;
+- 10 FXRP (10,000,000 UBA) received, exactly the lot value.
+
+The agent executed the mint 1,798 seconds after payment. Payment-window expiry
+has not been observed.
 
 ### I3. No real TEE proxy has been contacted — NOT BLOCKED, and one route is wrong
 

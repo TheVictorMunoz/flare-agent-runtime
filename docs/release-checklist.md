@@ -59,7 +59,7 @@ commit. Rows marked "live" need network and are opt-in.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Integration claims reconciled | **YES** | Integration status table in `README.md`. FDC registry-aware only, FAssets and Smart Accounts prepare-only, FCC mock-tested, PMW interface-only |
+| Integration claims reconciled | **YES** | Integration status table in `README.md`. FDC registry-aware only, FAssets mint and `0xFF` Smart Account instructions live on Coston2, FCC paused, PMW interface-only |
 | Compatibility matrix | **YES** | `README.md` |
 | Test counts and review history accurate | **YES** | Enforced by `count:tests`; history in `docs/b3-findings.md`, including the fix that introduced a defect |
 | Troubleshooting | **YES** | `docs/troubleshooting.md` |

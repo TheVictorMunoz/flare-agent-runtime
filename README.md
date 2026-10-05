@@ -83,9 +83,9 @@ useful, and not the same as the feature working end to end.
 | **Contract registry** | Complete | Mainnet and Coston2 resolution plus deployed bytecode | — |
 | **EVM signing** | Complete | Signed native, `WNat.deposit()` and ERC-20 transfers on Coston2, confirmed on chain | Mainnet execution is untested |
 | **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested |
-| **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator | Induced-failure paths are tested against self-authored mocks only |
-| **Smart Accounts** | Prepare-only | XRPL reads and autofill; memo encoding matches `@flarenetwork/smart-accounts-encoder` byte for byte | Hash-committed executor acceptance has never been observed |
-| **FAssets** | Prepare-only, full minter path | Coston2 settings, agent discovery, reservation fee and reservation reads, all live 2026-09-29 | Every step a minter performs is built and policy-checked (`prepareReserveCollateral`, `prepareMintingPayment`, `prepareRedeem`), but **no reserve, mint or redeem has been executed**. Cross-chain timing and payment-window expiry are untested |
+| **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator. Settlement faults injected over a real socket (battle test T4) | Fault injection with real value on mainnet has not been run |
+| **Smart Accounts** | Complete for `0xFF` | An `0xFF` user operation built by this runtime executed on Coston2 through FAssets direct minting, 2026-10-05 (`tests/live/smart-account-memo.test.ts`). Memo bytes match `@flarenetwork/smart-accounts-encoder` | The `0xFE` variant needs an executor to deliver the operation bytes, and none has been run against this runtime |
+| **FAssets** | Mint complete | One lot of FXRP minted end to end on Coston2 and the XRPL testnet through the runtime, 2026-10-04 (`tests/live/fassets-mint.test.ts`): reservation, XRPL payment, FXRP received | Redemption has not been executed. Payment-window expiry has not been observed. The agent took 30 minutes to execute the mint |
 | **FDC** | Registry-aware only | `FdcHub`, `FdcVerification`, `FdcRequestFeeConfigurations`, `Relay` and the four Fdc2 contracts all resolve on Coston2, 2026-09-29 | No attestation request, proof generation or verification. Note the ordinary FAssets mint does **not** need this: the agent's executor submits the proof. FDC is only needed to self-execute a mint via `prepareExecuteMinting` |
 | **FCC / TEE** | **Paused 2026-09-29** | `GET /info` confirmed against two live Coston2 proxies; `POST /invoke` confirmed absent | Moved out of the supported surface to `flare-agent-runtime/experimental`, and its three MCP tools were removed. Not a supported integration |
 | **Protocol Managed Wallets** | **Paused 2026-09-29** | Nothing | Rides on FCC. `ExternalChainSigner` remains as an extension point, narrowed to `'xrpl'`. No adapter ships and none is faked |
@@ -133,8 +133,8 @@ FTSO/FDC ProofRails FXRP       XRPL
   |
  DeFi
 
-Solid legs are FTSO, x402, EVM and XRPL signing. FDC is registry-aware
-only, and FAssets and Smart Accounts are prepare-only. FCC and PMW were
+Solid legs are FTSO, x402, EVM and XRPL signing, FXRP minting and `0xFF`
+Smart Account instructions. FDC is registry-aware only. FCC and PMW were
 paused on 2026-09-29 and are no longer part of this picture.
 See "Integration status".
 ```
@@ -716,9 +716,10 @@ Real ones only.
 - **The Turnkey adapter is not live-tested.** No Turnkey credentials were
   available. It targets the current supported SDK mechanism, and its
   configuration and missing-package failure modes are covered by tests.
-- **Smart Account memo encoders match Flare's encoder, not executed end to end.**
-  Reads are verified live against Coston2. A full direct-minting run needs a
-  funded XRPL account and a live executor, neither of which was available.
+- **Only the `0xFF` Smart Account route has run end to end.** It executed on
+  Coston2 through FAssets direct minting. The `0xFE` route needs an executor
+  to deliver the operation bytes off-chain, and none has been run against this
+  runtime.
 - **FDC proof generation is not performed.** `prepareExecuteMinting` builds the
   call; obtaining the attestation is an FDC round trip this runtime does not do
   for you.

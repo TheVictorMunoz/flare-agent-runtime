@@ -277,7 +277,7 @@ human resolves the step with `resolveStep`.
 guarantees it will not repeat the step; it cannot guarantee the follow-up
 completes.
 
-**Evidence:** **Test** — same mechanism as (16), applied to the FXRP flow. **The FXRP mint flow has never been run end to end**, so this is untested against real cross-chain timing.
+**Evidence:** **Test** — same mechanism as (16), applied to the FXRP flow. The FXRP mint flow ran end to end on Coston2 on 2026-10-04 (I2); the crash-safety of its workflow steps is still tested against synthetic steps only.
 
 ---
 

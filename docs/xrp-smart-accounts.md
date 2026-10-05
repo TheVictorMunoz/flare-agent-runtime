@@ -7,11 +7,43 @@ Everything in this document that describes contract behaviour was read from the
 `FlareContractRegistry` and the block explorer's verified ABIs. Addresses are
 resolved at runtime and are not hardcoded.
 
-What was **not** exercised end to end: a complete direct-minting run. That needs a
-funded XRPL account and a live executor, neither of which was available. The memo
-layout and hash preimage were confirmed by the Flare contract authors on
-2026-10-02, and the encoders are checked byte for byte against Flare's
-`@flarenetwork/smart-accounts-encoder`. No live executor has accepted one yet.
+Exercised end to end on Coston2 and the XRPL testnet:
+
+- **FXRP mint, 2026-10-04.** One lot reserved, paid on XRPL and received as
+  FXRP (`tests/live/fassets-mint.test.ts`).
+- **`0xFF` Smart Account instruction, 2026-10-05.** Executed through FAssets
+  direct minting (`tests/live/smart-account-memo.test.ts`). The memo layout and
+  hash preimage were confirmed by the Flare contract authors on 2026-10-02 and
+  again from the deployed `MemoInstructionsFacet` source. The encoders are
+  checked byte for byte against `@flarenetwork/smart-accounts-encoder`.
+
+Not exercised: the `0xFE` variant, which needs an executor to deliver the
+operation bytes, and FXRP redemption.
+
+### How a memo instruction reaches the account
+
+Read from the deployed, verified Coston2 sources (`DirectMintingFacet`,
+`MemoInstructionsFacet`, `MemoInstructions`):
+
+1. The user pays XRP to the AssetManager's **direct-minting address**
+   (`fassets.directMintingPaymentAddress()`), with no destination tag. The
+   first memo is the instruction. A 32-byte or 48-byte direct-minting
+   reference would mint to a plain address instead.
+2. An executor proves the payment with an FDC `XRPPayment` attestation and
+   calls `executeDirectMinting` (or `executeDirectMintingWithData`, which
+   carries the operation bytes for `0xFE`).
+3. FXRP is minted into the sender's personal account, less the minting fee and
+   the executor fee from the memo header.
+4. `MemoInstructionsFacet.handleMintedFAssets` decodes the memo. For `0xFF` it
+   decodes the operation after the 10-byte header. For `0xFE` it requires 42
+   bytes and `keccak256(data)` equal to the memo hash. It then checks `sender`
+   and the per-account `nonce`, and calls the personal account with `callData`,
+   typically `executeUserOp(Call[])`.
+
+`prepareInstruction` defaults to the direct-minting address for that reason.
+Provider wallets (`getXrplProviderWallets`) carry the fixed 32-byte
+payment-reference instructions, executed by `executeInstruction`, where an
+`0xFE`/`0xFF` memo does nothing.
 
 ## Smart Accounts
 
