@@ -5,8 +5,13 @@
  * strictly, and thereafter treated as immutable by the runtime. Nothing on the
  * agent-facing surface can mutate it — see `docs/security.md`.
  *
- * Every list defaults to the restrictive interpretation: an absent allowlist for
- * contracts means "no contracts", not "all contracts".
+ * Not every default is restrictive, and the difference matters when a section
+ * is omitted. Contracts default to deny, undecodable calldata, failed
+ * simulations and private network targets are refused, and gas, XRPL fee and
+ * x402 validity windows carry ceilings. But recipients default to allow, and
+ * x402, XRPL and FCC are enabled with empty allowlists that mean "any". Those
+ * are bounded only by the spending limits, networks and assets the owner
+ * writes. Every default is argued in `docs/battle/T2.md`.
  */
 
 import { z } from 'zod';
