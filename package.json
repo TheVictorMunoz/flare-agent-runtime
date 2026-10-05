@@ -3,29 +3,43 @@
   "version": "0.1.0",
   "description": "Permissioned economic authority for AI agents across Flare, XRP, x402 paid services and confidential compute. Policy enforcement lives outside the LLM.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheVictorMunoz/flare-agent-runtime.git"
+  },
+  "homepage": "https://github.com/TheVictorMunoz/flare-agent-runtime#readme",
+  "bugs": {
+    "url": "https://github.com/TheVictorMunoz/flare-agent-runtime/issues"
+  },
   "type": "module",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
     },
     "./mcp": {
-      "types": "./dist/mcp/server.d.ts",
-      "import": "./dist/mcp/server.js"
+      "import": {
+        "types": "./dist/mcp/server.d.ts",
+        "default": "./dist/mcp/server.js"
+      }
     },
     "./experimental": {
-      "types": "./dist/experimental.d.ts",
-      "import": "./dist/experimental.js"
+      "import": {
+        "types": "./dist/experimental.d.ts",
+        "default": "./dist/experimental.js"
+      }
     }
   },
   "bin": {
-    "flare-agent": "./bin/flare-agent.mjs",
-    "flare-agent-mcp": "./bin/flare-agent-mcp.mjs"
+    "flare-agent": "bin/flare-agent.mjs",
+    "flare-agent-mcp": "bin/flare-agent-mcp.mjs"
   },
   "files": [
     "dist",

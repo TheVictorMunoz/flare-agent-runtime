@@ -7,7 +7,8 @@
  * `node:sqlite` is synchronous, the read-check-insert sequence is also
  * uninterruptible within a process.
  *
- * `node:sqlite` is a stable-enough built-in from Node 22.5 but is still flagged
+ * `node:sqlite` loads without a flag from Node 22.13 (22.5 to 22.12 need
+ * `--experimental-sqlite`) and is still flagged
  * experimental upstream; `openStore` falls back to the in-memory adapter with a
  * loud warning if it cannot be loaded.
  */

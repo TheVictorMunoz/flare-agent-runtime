@@ -15,7 +15,7 @@ skips it.
 npm install flare-agent-runtime
 ```
 
-Node 22.5 or newer. ESM only, so use `import`. See [Compatibility](#compatibility).
+Node 22.13 or newer, or 24. ESM only, so use `import`. See [Compatibility](#compatibility).
 
 Your first call needs no key, no config file and spends nothing:
 
@@ -34,8 +34,14 @@ console.log('FLR/USD =', feed.price);
 
 ```bash
 node first.mjs
-# FLR/USD = 0.00621336
+# {"ts":"…","level":"info","msg":"flare-agent-runtime ready","network":"coston2","store":"sqlite",…}
+# (node:1234) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# FLR/USD = 0.00721833
 ```
+
+The first two lines go to stderr: the runtime's startup log (pass
+`logLevel: 'warn'` to drop it) and, on Node 22 only, Node's own notice that
+`node:sqlite` is experimental. Only the price goes to stdout.
 
 That is a live FTSO v2 read from Coston2. No signer is configured, so nothing in
 this snippet can move value even if you asked it to.
@@ -95,8 +101,9 @@ useful, and not the same as the feature working end to end.
 
 | | Supported |
 |---|---|
-| Node | 22.5 or newer, and 24. `node:sqlite` sets the floor |
+| Node | 22.13 or newer, and 24. Below 22.12 a dependency (`xrpl`) fails to load with `ERR_REQUIRE_ESM`; on 22.12 `node:sqlite` is still behind a flag, so the store falls back to memory with a one-line warning |
 | Module system | ESM only. `require()` fails by design |
+| TypeScript | `moduleResolution` `node16`, `nodenext` or `bundler`. The legacy `node`/`node10` mode resolves the root entry but not `/mcp` or `/experimental` |
 | Operating systems | Linux and Windows, both in CI. macOS untested in CI |
 | Flare networks | Flare 14, Coston2 114, Songbird 19, Coston 16. Mainnet read paths verified; mainnet writes untested |
 | XRPL networks | mainnet, testnet, devnet. Testnet verified end to end |
@@ -233,7 +240,7 @@ Only needed if you intend to change it:
 ```bash
 git clone https://github.com/TheVictorMunoz/flare-agent-runtime.git
 cd flare-agent-runtime
-npm install
+npm ci --ignore-scripts
 npm run verify        # format, lint, typecheck, tests with coverage, build
 ```
 
@@ -253,7 +260,9 @@ a throwaway key, so it cannot spend anything.
 ## Configure policy
 
 `agent-policy.yaml` is the owner's authority document. It is loaded once, and
-nothing on the agent-facing surface can modify it.
+nothing on the agent-facing surface can modify it. The CLI and the MCP server
+look for it in the directory you run them from; `--policy <path>` or
+`FLARE_AGENT_POLICY` points elsewhere. This one loads as written:
 
 ```yaml
 agent:
@@ -273,10 +282,10 @@ spending:
 contracts:
   default: deny
   allow:
-    - address: "0x…"
+    - address: "0xC67DCE33D7A8efA5FfEB961899C73fe01bCe9273"  # WNat on Coston2
       methods:
-        - deposit(uint256,address)          # deposit is allowed…
-        # …withdraw is not, because it is not listed.
+        - deposit()                         # wrapping C2FLR is allowed…
+        # …withdraw(uint256) is not, because it is not listed.
 
 x402:
   maxPaymentUsd: "0.25"
@@ -301,11 +310,17 @@ pass off a worthless token as a dollar.
 If you would rather not have an oracle in the path at all, use `perAsset` unit
 limits exclusively and leave the USD fields unset.
 
+`expiresAt` is a hard stop: after it every write is denied, so move it forward
+when you reuse this file.
+
 Inspect what is actually in force:
 
 ```bash
-npm run cli -- policy show
+npx flare-agent policy show
 ```
+
+Every `npx flare-agent …` command in this README is `npm run cli -- …` inside a
+clone of this repository.
 
 ---
 
@@ -320,6 +335,9 @@ XRP path.
 export FLARE_AGENT_EVM_PRIVATE_KEY=0x…    # a throwaway key
 export FLARE_AGENT_XRPL_SEED=s…           # optional
 ```
+
+In PowerShell, `$env:FLARE_AGENT_EVM_PRIVATE_KEY = '0x…'`. The same applies to
+the `NAME=value command` lines under [Testing](#testing), which are bash syntax.
 
 The development signer **refuses to sign for Flare or Songbird mainnet** unless
 you also set `FLARE_AGENT_ALLOW_MAINNET=true`. That is deliberate: pointing a
@@ -342,18 +360,17 @@ Adding a custody provider requires no change to the policy or runtime API.
 
 ## Connect Claude Code or Cursor over MCP
 
-```bash
-npm run build
-```
+The server needs a policy file and exits on start without one, so create
+`agent-policy.yaml` first ([Configure policy](#configure-policy)).
 
-Claude Code — `.mcp.json`:
+Claude Code — `.mcp.json`, in the project where you ran `npm install`:
 
 ```json
 {
   "mcpServers": {
     "flare-agent-runtime": {
       "command": "node",
-      "args": ["./bin/flare-agent-mcp.mjs"],
+      "args": ["./node_modules/flare-agent-runtime/bin/flare-agent-mcp.mjs"],
       "env": {
         "FLARE_AGENT_NETWORK": "coston2",
         "FLARE_AGENT_POLICY": "./agent-policy.yaml",
@@ -364,10 +381,14 @@ Claude Code — `.mcp.json`:
 }
 ```
 
-Cursor uses the same shape in `.cursor/mcp.json`.
+Cursor uses the same shape in `.cursor/mcp.json`. Inside a clone of this
+repository, run `npm run build` and use `./bin/flare-agent-mcp.mjs` instead.
+`node` rather than `npx` keeps the same file working on Windows, where an
+`npx` command in an MCP config needs a `cmd /c` wrapper.
 
 The MCP surface exposes reads, prepare/simulate/evaluate/execute, x402,
-ProofRails, Smart Accounts, FAssets, FCC, tools and workflows.
+ProofRails, Smart Accounts, FAssets, tools and workflows: 32 tools in all. The
+three FCC tools were removed when FCC was paused.
 
 **It deliberately does not expose**: any policy mutation, `approval_approve` or
 `approval_reject`, any key or signer handle, or a "sign arbitrary bytes" tool.
@@ -375,9 +396,10 @@ Approving is an owner action performed through the CLI, out of band from the
 agent.
 
 Install the companion skill so the agent knows how to use the runtime — copy
-`skills/flare-agent-runtime/` into your skills directory. It teaches the error
-model, the reconciliation rules and the boundaries, and it points at the existing
-Flare AI Skills for protocol knowledge.
+`node_modules/flare-agent-runtime/skills/flare-agent-runtime/` (it ships in the
+package) into your skills directory, such as `.claude/skills/` for Claude Code.
+It teaches the error model, the reconciliation rules and the boundaries, and it
+points at the existing Flare AI Skills for protocol knowledge.
 
 ---
 
@@ -412,21 +434,32 @@ const simulation = await runtime.simulate(action);
 const evaluation = await runtime.evaluate(action, { simulation });
 ```
 
-From the CLI:
+From the CLI, with the action as JSON. `from` is only needed while no signer is
+configured; with one, the signer's address is used:
+
+```json
+{
+  "type": "native_transfer",
+  "network": "coston2",
+  "from": "0xC67DCE33D7A8efA5FfEB961899C73fe01bCe9273",
+  "recipient": "0x000000000000000000000000000000000000dEaD",
+  "amount": "1000000000000000000"
+}
+```
 
 ```bash
-npm run cli -- simulate --file action.json
-npm run cli -- evaluate --file action.json
-npm run cli -- execute  --file action.json
+npx flare-agent simulate --file action.json
+npx flare-agent evaluate --file action.json
+npx flare-agent execute  --file action.json
 ```
 
 When policy needs a human:
 
 ```bash
-npm run cli -- approvals list
-npm run cli -- approvals show <id>
-npm run cli -- approvals approve <id>
-npm run cli -- approvals reject <id>
+npx flare-agent approvals list
+npx flare-agent approvals show <id>
+npx flare-agent approvals approve <id>
+npx flare-agent approvals reject <id>
 ```
 
 `approvals list` prints the action type, amount, asset, destination, contract and
@@ -468,7 +501,7 @@ A 409 `nonce_already_used`, a lost response or a 5xx produces
 authorization is already persisted with its nonce. Look it up:
 
 ```bash
-npm run cli -- x402 payments
+npx flare-agent x402 payments
 ```
 
 **Never retry as a new payment.** The runtime will refuse anyway — a second
@@ -687,7 +720,7 @@ Coston2 chain state.
 The Coston2 suite needs a funded account. Set `FLARE_AGENT_EVM_PRIVATE_KEY`, or
 fund one from the public Hardhat developer accounts, which hold C2FLR on Coston2.
 
-Examples:
+Examples, from a clone of this repository:
 
 ```bash
 npm run example:basic             # live Coston2 reads, dry run
@@ -723,7 +756,7 @@ Real ones only.
 - **FDC proof generation is not performed.** `prepareExecuteMinting` builds the
   call; obtaining the attestation is an FDC round trip this runtime does not do
   for you.
-- **`node:sqlite` is a Node built-in still marked experimental.** Node ≥ 22.5 is
+- **`node:sqlite` is a Node built-in still marked experimental.** Node ≥ 22.13 is
   required. If it cannot be loaded the runtime falls back to the in-memory store
   with a warning, and cumulative limits then last only for the process lifetime.
 - **No social login.** The signer architecture is compatible with embedded
