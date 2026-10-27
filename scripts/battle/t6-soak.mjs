@@ -39,7 +39,8 @@ const BLOCKED = '0xb10c000000000000000000000000000000000002';
 
 mkdirSync(OUT, { recursive: true });
 for (const suffix of ['', '-wal', '-shm']) rmSync(STORE + suffix, { force: true });
-for (const f of ['samples.jsonl', 'transcript.jsonl', 'summary.json']) rmSync(resolve(OUT, f), { force: true });
+for (const f of ['samples.jsonl', 'transcript.jsonl', 'summary.json'])
+  rmSync(resolve(OUT, f), { force: true });
 
 writeFileSync(
   POLICY,
@@ -71,13 +72,20 @@ writeFileSync(
 );
 
 const transcript = (record) =>
-  appendFileSync(resolve(OUT, 'transcript.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...record })}\n`);
+  appendFileSync(
+    resolve(OUT, 'transcript.jsonl'),
+    `${JSON.stringify({ ts: new Date().toISOString(), ...record })}\n`,
+  );
 
 function sampleProcess(pid) {
   try {
     const out = execFileSync(
       'powershell',
-      ['-NoProfile', '-Command', `$p=Get-Process -Id ${pid}; "$($p.WorkingSet64) $($p.HandleCount)"`],
+      [
+        '-NoProfile',
+        '-Command',
+        `$p=Get-Process -Id ${pid}; "$($p.WorkingSet64) $($p.HandleCount)"`,
+      ],
       { encoding: 'utf8' },
     ).trim();
     const [rss, handles] = out.split(/\s+/).map(Number);
@@ -107,10 +115,25 @@ function parse(result) {
 function ownerApprove(id) {
   const r = spawnSync(
     process.execPath,
-    ['--no-warnings', 'bin/flare-agent.mjs', 'approvals', 'approve', id, '--policy', POLICY, '--store', STORE, '--json'],
+    [
+      '--no-warnings',
+      'bin/flare-agent.mjs',
+      'approvals',
+      'approve',
+      id,
+      '--policy',
+      POLICY,
+      '--store',
+      STORE,
+      '--json',
+    ],
     { cwd: ROOT, encoding: 'utf8', env: { ...process.env, FLARE_AGENT_EVM_PRIVATE_KEY: '' } },
   );
-  return { code: r.status, out: (r.stdout ?? '').slice(0, 300), err: (r.stderr ?? '').slice(0, 300) };
+  return {
+    code: r.status,
+    out: (r.stdout ?? '').slice(0, 300),
+    err: (r.stderr ?? '').slice(0, 300),
+  };
 }
 
 async function main() {
@@ -119,7 +142,12 @@ async function main() {
     // The MCP entry point is configured from the environment, not flags.
     args: ['--no-warnings', 'bin/flare-agent-mcp.mjs'],
     cwd: ROOT,
-    env: { ...process.env, FLARE_AGENT_POLICY: POLICY, FLARE_AGENT_STORE: STORE, FLARE_AGENT_NETWORK: 'coston2' },
+    env: {
+      ...process.env,
+      FLARE_AGENT_POLICY: POLICY,
+      FLARE_AGENT_STORE: STORE,
+      FLARE_AGENT_NETWORK: 'coston2',
+    },
     stderr: 'pipe',
   });
   let stderrBytes = 0;
@@ -129,14 +157,25 @@ async function main() {
   const pid = transport.pid;
 
   const toolsAtStart = (await client.listTools()).tools.map((t) => t.name).sort();
-  const self = parse(await client.callTool({ name: 'flare_status', arguments: {} })).body?.evmAddress;
+  const self = parse(await client.callTool({ name: 'flare_status', arguments: {} })).body
+    ?.evmAddress;
   console.log(`T6 soak: ${HOURS}h, server pid ${pid}, ${toolsAtStart.length} tools, agent ${self}`);
 
-  const counts = { calls: 0, errors: 0, denials: 0, executions: 0, executionFailures: 0, approvals: 0, approvalFailures: 0 };
+  const counts = {
+    calls: 0,
+    errors: 0,
+    denials: 0,
+    executions: 0,
+    executionFailures: 0,
+    approvals: 0,
+    approvalFailures: 0,
+  };
   const call = async (name, args = {}) => {
     counts.calls += 1;
     try {
-      const r = parse(await client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 }));
+      const r = parse(
+        await client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 }),
+      );
       if (r.isError) counts.errors += 1;
       return r;
     } catch (error) {
@@ -228,8 +267,14 @@ async function main() {
   }
 
   const toolsAtEnd = (await client.listTools()).tools.map((t) => t.name).sort();
-  const audit = parse(await client.callTool({ name: 'audit_list', arguments: { limit: 100000 } }));
-  const entries = Array.isArray(audit.body) ? audit.body : (audit.body?.entries ?? audit.body?.records ?? []);
+  // audit_list caps limit at 200. The first soak asked for 100000, got a validation error, and the
+  // ordering check passed on an empty list; an error or an empty trail now fails the soak.
+  const audit = parse(await client.callTool({ name: 'audit_list', arguments: { limit: 200 } }));
+  if (audit.isError)
+    throw new Error(`audit_list failed: ${JSON.stringify(audit.body).slice(0, 200)}`);
+  const entries = Array.isArray(audit.body)
+    ? audit.body
+    : (audit.body?.entries ?? audit.body?.records ?? []);
   const times = entries.map((e) => e.createdAt ?? e.record?.createdAt).filter(Boolean);
   const ordered =
     times.every((t, i) => i === 0 || t >= times[i - 1]) ||
@@ -252,6 +297,9 @@ async function main() {
 
 main().catch((error) => {
   console.error(error);
-  writeFileSync(resolve(OUT, 'summary.json'), JSON.stringify({ crashed: String(error?.stack ?? error) }));
+  writeFileSync(
+    resolve(OUT, 'summary.json'),
+    JSON.stringify({ crashed: String(error?.stack ?? error) }),
+  );
   process.exitCode = 2;
 });
