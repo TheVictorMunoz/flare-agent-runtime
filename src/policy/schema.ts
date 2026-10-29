@@ -110,7 +110,7 @@ export const policySchema = z
         description: z.string().optional(),
       })
       .strict()
-      .default({ name: 'agent' }),
+      .prefault({ name: 'agent' }),
 
     /** Networks the agent may touch at all. */
     networks: z.array(networkName).min(1),
@@ -122,7 +122,7 @@ export const policySchema = z
         blocked: z.array(z.string().min(1)).default([]),
       })
       .strict()
-      .default({ blocked: [] }),
+      .prefault({ blocked: [] }),
 
     spending: z
       .object({
@@ -133,7 +133,7 @@ export const policySchema = z
         perAsset: assetKeyedRecord(assetLimitSchema, ASSET_KEY, ASSET_KEY_TEXT).default({}),
       })
       .strict()
-      .default({ perAsset: {} }),
+      .prefault({ perAsset: {} }),
 
     recipients: z
       .object({
@@ -142,7 +142,7 @@ export const policySchema = z
         block: z.array(z.string().min(1)).default([]),
       })
       .strict()
-      .default({ default: 'allow', allow: [], block: [] }),
+      .prefault({ default: 'allow', allow: [], block: [] }),
 
     contracts: z
       .object({
@@ -157,7 +157,7 @@ export const policySchema = z
         allowUndecodable: z.boolean().default(false),
       })
       .strict()
-      .default({ default: 'deny', allow: [], block: [], allowUndecodable: false }),
+      .prefault({ default: 'deny', allow: [], block: [], allowUndecodable: false }),
 
     rateLimits: z.array(rateLimitSchema).default([]),
 
@@ -181,7 +181,7 @@ export const policySchema = z
         maxTransactionFeeWei: baseUnits.default('10000000000000000000'),
       })
       .strict()
-      .default({
+      .prefault({
         maxFeePerGasWei: '5000000000000',
         maxGasLimit: '15000000',
         maxTransactionFeeWei: '10000000000000000000',
@@ -209,7 +209,7 @@ export const policySchema = z
         dailyUsd: decimalString.optional(),
       })
       .strict()
-      .default({
+      .prefault({
         enabled: true,
         maxPaymentUnits: {},
         allowedDomains: [],
@@ -260,7 +260,7 @@ export const policySchema = z
         maxExecutorFeeDrops: baseUnits.default('1000000'),
       })
       .strict()
-      .default({
+      .prefault({
         enabled: true,
         allowedDestinations: [],
         blockedDestinations: [],
@@ -277,7 +277,7 @@ export const policySchema = z
         allowedDomains: z.array(z.string().min(1)).default([]),
       })
       .strict()
-      .default({ enabled: true, allowedExtensions: [], allowedDomains: [] }),
+      .prefault({ enabled: true, allowedExtensions: [], allowedDomains: [] }),
 
     approval: z
       .object({
@@ -298,7 +298,7 @@ export const policySchema = z
         requireWhenUnpriced: z.boolean().default(true),
       })
       .strict()
-      .default({
+      .prefault({
         requiredAboveUnits: {},
         requireForActionTypes: [],
         expiryMinutes: 30,
@@ -316,7 +316,7 @@ export const policySchema = z
         allowFailureOverride: z.boolean().default(false),
       })
       .strict()
-      .default({ requireForEvmWrites: true, allowFailureOverride: false }),
+      .prefault({ requireForEvmWrites: true, allowFailureOverride: false }),
 
     /**
      * Where the runtime may send an agent-chosen HTTP request.
@@ -348,7 +348,7 @@ export const policySchema = z
         maxRedirects: z.number().int().min(0).max(10).default(3),
       })
       .strict()
-      .default({
+      .prefault({
         allowedSchemes: ['https:'],
         allowedHosts: [],
         allowPrivateNetworks: false,

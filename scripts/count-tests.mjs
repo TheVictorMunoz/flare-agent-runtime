@@ -13,7 +13,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Resolved to the CLI's own entry point and run under `process.execPath`.
@@ -23,24 +25,39 @@ import { fileURLToPath } from 'node:url';
 // from the package manifest rather than through module resolution.
 const VITEST_CLI = fileURLToPath(
   new URL(
-    JSON.parse(readFileSync(new URL('../node_modules/vitest/package.json', import.meta.url), 'utf8'))
-      .bin.vitest,
+    JSON.parse(
+      readFileSync(new URL('../node_modules/vitest/package.json', import.meta.url), 'utf8'),
+    ).bin.vitest,
     new URL('../node_modules/vitest/', import.meta.url),
   ),
 );
 
 /** Run a vitest project and return the number of tests that passed. */
 function countTests(args) {
-  const output = execFileSync(
-    process.execPath,
-    [VITEST_CLI, 'run', '--project', 'unit', '--reporter', 'json', ...args],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
-  );
-  // The JSON reporter writes one object; anything before it is noise from Node.
-  const start = output.indexOf('{');
-  if (start === -1) throw new Error('vitest produced no JSON report');
-  const report = JSON.parse(output.slice(start));
-  return report.numTotalTests;
+  // vitest 5 writes the JSON report to a file rather than stdout, so name one.
+  const dir = mkdtempSync(join(tmpdir(), 'count-tests-'));
+  const outputFile = join(dir, 'report.json');
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        VITEST_CLI,
+        'run',
+        '--project',
+        'unit',
+        '--reporter',
+        'json',
+        '--outputFile',
+        outputFile,
+        ...args,
+      ],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+    const report = JSON.parse(readFileSync(outputFile, 'utf8'));
+    return report.numTotalTests;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const total = countTests([]);

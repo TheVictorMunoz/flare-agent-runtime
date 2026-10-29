@@ -16,6 +16,21 @@ before upgrading.
 
 ### Security
 
+- **Dependency advisories cleared before release.** `npm audit` reported one
+  critical and six high advisories, several in runtime dependencies:
+  `@modelcontextprotocol/sdk` <=1.31.0 (and through it `proxy-addr`,
+  `body-parser`, `qs`, `ip-address`) and `zod` <4.6.6 (memory exhaustion on
+  oversized constrained collections). Upgraded to `@modelcontextprotocol/sdk`
+  1.32.2 and `zod` 4.6.7; dev-only `vitest` 5 and `@x402/core` 2.29.
+  `npm audit` now reports 0.
+- **zod 4 would have dropped section defaults; the schema now uses
+  `.prefault`.** zod 4's `.default(value)` returns the value unparsed, so an
+  omitted policy section would lose every field default not repeated in the
+  fallback literal. Concretely, an omitted `xrpl` section would have had no
+  `maxExecutorFeeDrops`, leaving the executor fee unbounded. All twelve section
+  fallbacks use `.prefault`, which parses them, and
+  `tests/policy-defaults.test.ts` fails if an omitted section and an empty one
+  ever parse differently.
 - **A grant kept a live reference to the caller's action (T8-1).** Changing
   the action object after `authorize()` changed what the signing check
   compared against, so a grant for 1 wei signed a 1000-unit transfer to a

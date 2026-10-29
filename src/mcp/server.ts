@@ -346,7 +346,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         url: z.string().url(),
         method: z.string().optional(),
         body: z.unknown().optional(),
-        headers: z.record(z.string()).optional(),
+        headers: z.record(z.string(), z.string()).optional(),
         preferNetwork: z.string().optional(),
         idempotencyKey: z.string().optional(),
         approvalId: z.string().optional(),
@@ -649,7 +649,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         'Invoke a registered tool. Tools that move value are authorised through the policy engine before their body runs.',
       inputSchema: {
         name: z.string().min(3),
-        input: z.record(z.unknown()).optional(),
+        input: z.record(z.string(), z.unknown()).optional(),
         taskId: z.string().optional(),
         idempotencyKey: z.string().optional(),
       },
