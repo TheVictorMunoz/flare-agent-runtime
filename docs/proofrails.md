@@ -157,6 +157,21 @@ This runtime validates every field before signing, and the development signer
 refuses chain 14 unless `FLARE_AGENT_ALLOW_MAINNET=true`. Both guards exist so
 that spending real money is a deliberate act.
 
+## What the hosted service actually sends
+
+Verified against Flare mainnet on 2026-11-03 (`tests/live/x402-mainnet.test.ts`,
+7/7, receipt `cd7361e1-843c-47fa-8ad9-0c5761fe0bb8`). Three wire details differ
+from what the documentation suggests, and the runtime accepts each:
+
+| Field | Sent as | Handling |
+|---|---|---|
+| Receipt reference in `PAYMENT-RESPONSE` | `receipt_id`, `receipt_url`, `verify_url` (snake_case) | Read alongside camelCase and `extra`; non-strings ignored |
+| `flare_txid` on the receipt | 64 hex characters, no `0x` | Normalized; anything that is not a hash fails without a chain call |
+| `public_key.pem` in the bundle | Bare 32-byte key, base64, under `BEGIN ED25519 PUBLIC KEY` | Wrapped as SPKI; a key that is not Ed25519 is refused |
+
+Before 2026-10-22 the service sent no receipt reference at all, which is why the
+2026-08-10 mainnet run verified the payment but no evidence.
+
 ## Boundaries ProofRails states about itself
 
 Reproduced because integrations should not overstate them:

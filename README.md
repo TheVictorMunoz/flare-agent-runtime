@@ -62,10 +62,10 @@ Next: [give it a policy](#configure-policy), then [a signer](#configure-a-signer
 
 | | |
 |---|---|
-| Automated tests | **629** unit and integration, plus **195** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
+| Automated tests | **637** unit and integration, plus **197** dedicated attack tests, green on Node 22/24 × Linux/Windows in CI. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts from the suite |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip. |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte-for-byte, cumulative limit enforced against real spend |
-| Flare mainnet | One real USD₮0 x402 payment settled through the ProofRails facilitator, with a duplicate request refused and the payer balance unchanged on chain |
+| Flare mainnet | 2026-11-03: a USD₮0 x402 payment settled through the ProofRails facilitator, its receipt anchored and the evidence bundle verified on all seven checks; a duplicate request refused with the payer balance unchanged. Signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain, and an owner approval used once, then refused twice after a restart over the same SQLite file |
 | Adversarial review | **Two adversarial rounds plus an independent production-readiness audit**, seventeen defects found and fixed, each with a regression test. The audit found five the earlier rounds missed, including one *introduced* by an earlier fix, and an adversarial pass over those remediations found three more; see [`docs/b3-findings.md`](docs/b3-findings.md) |
 
 **What "not audited" means here, precisely.** No third-party security firm has
@@ -87,15 +87,15 @@ useful, and not the same as the feature working end to end.
 |---|---|---|---|
 | **FTSO v2** | Complete | Flare mainnet and Coston2 reads, feeds age-bounded | — |
 | **Contract registry** | Complete | Mainnet and Coston2 resolution plus deployed bytecode | — |
-| **EVM signing** | Complete | Signed native, `WNat.deposit()` and ERC-20 transfers on Coston2, confirmed on chain | Mainnet execution is untested |
-| **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested |
+| **EVM signing** | Complete | Signed native, `WNat.deposit()` and ERC-20 transfers on Coston2 and on Flare mainnet (2026-11-03, `tests/live/flare-mainnet-execute.test.ts`), confirmed on chain | — |
+| **XRPL payments** | Complete | Signed testnet payments submitted and confirmed on ledger | Mainnet execution is untested; `tests/live/xrpl-mainnet-execute.test.ts` is written and waits on a funded mainnet account |
 | **x402 / EIP-3009** | Complete | One real USD₮0 payment on Flare mainnet through the ProofRails facilitator. Settlement faults injected over a real socket (battle test T4) | Fault injection with real value on mainnet has not been run |
 | **Smart Accounts** | Complete for `0xFF` | An `0xFF` user operation built by this runtime executed on Coston2 through FAssets direct minting, 2026-10-05 (`tests/live/smart-account-memo.test.ts`). Memo bytes match `@flarenetwork/smart-accounts-encoder` | The `0xFE` variant needs an executor to deliver the operation bytes, and none has been run against this runtime |
 | **FAssets** | Mint complete | One lot of FXRP minted end to end on Coston2 and the XRPL testnet through the runtime, 2026-10-04 (`tests/live/fassets-mint.test.ts`): reservation, XRPL payment, FXRP received | Redemption has not been executed. Payment-window expiry has not been observed. The agent took 30 minutes to execute the mint |
 | **FDC** | Registry-aware only | `FdcHub`, `FdcVerification`, `FdcRequestFeeConfigurations`, `Relay` and the four Fdc2 contracts all resolve on Coston2, 2026-09-29 | No attestation request, proof generation or verification. Note the ordinary FAssets mint does **not** need this: the agent's executor submits the proof. FDC is only needed to self-execute a mint via `prepareExecuteMinting` |
 | **FCC / TEE** | **Paused 2026-09-29** | `GET /info` confirmed against two live Coston2 proxies; `POST /invoke` confirmed absent | Moved out of the supported surface to `flare-agent-runtime/experimental`, and its three MCP tools were removed. Not a supported integration |
 | **Protocol Managed Wallets** | **Paused 2026-09-29** | Nothing | Rides on FCC. `ExternalChainSigner` remains as an extension point, narrowed to `'xrpl'`. No adapter ships and none is faked |
-| **ProofRails** | Integrated, unverified | Nothing end to end | No genuine receipt or evidence bundle has been verified by this runtime |
+| **ProofRails** | Complete for hosted x402 | Flare mainnet 2026-11-03: receipt from a real x402 payment polled to `anchored`, bundle hash, manifest inventory, Ed25519 manifest signature and the `EvidenceAnchored` event all verified (`tests/live/x402-mainnet.test.ts`) | `record-tip` for payments made outside x402 has not been exercised live |
 
 ## Compatibility
 
@@ -105,7 +105,7 @@ useful, and not the same as the feature working end to end.
 | Module system | ESM only. `require()` fails by design |
 | TypeScript | `moduleResolution` `node16`, `nodenext` or `bundler`. The legacy `node`/`node10` mode resolves the root entry but not `/mcp` or `/experimental` |
 | Operating systems | Linux and Windows, both in CI. macOS untested in CI |
-| Flare networks | Flare 14, Coston2 114, Songbird 19, Coston 16. Mainnet read paths verified; mainnet writes untested |
+| Flare networks | Flare 14, Coston2 114, Songbird 19, Coston 16. Flare mainnet reads and EVM writes verified; XRPL mainnet writes untested |
 | XRPL networks | mainnet, testnet, devnet. Testnet verified end to end |
 | Package manager | npm. The lockfile is npm v3 format |
 
@@ -209,7 +209,7 @@ plainly:
 | **Real accounting** — atomic, durable reservations, so five concurrent $30 requests against a $100 daily cap yield three payments | **Tested** in-process against both store adapters, and across 8 OS processes on one SQLite file (battle test T1). |
 | **Approvals that bind** — `REQUIRE_APPROVAL` stops the run; the approval is bound to an action hash | **Live** on Coston2 and through the CLI: propose, approve, tampered action rejected, exact action confirmed on chain, replay rejected. |
 | **No double payments** — the x402 authorization is persisted before it leaves the process; ambiguity yields reconciliation, never a repeat | **Live on Flare mainnet.** A real USD₮0 payment settled; a duplicate request was refused with the payer's on-chain balance unchanged. Induced failures (dropped connection, server 409, 5xx) are still mocks only. |
-| **Honest evidence** — ProofRails verification reports each check and its scope | **Mocks only.** The deployed endpoint returned no receipt reference, so no real bundle has been verified. See [`docs/proofrails.md`](docs/proofrails.md). |
+| **Honest evidence** — ProofRails verification reports each check and its scope | **Live on Flare mainnet.** A real receipt verified on all seven checks, 2026-11-03. See [`docs/proofrails.md`](docs/proofrails.md). |
 
 The gap between column one and column two is the point of
 [`docs/pre-trust-review.md`](docs/pre-trust-review.md).

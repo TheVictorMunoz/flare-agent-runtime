@@ -14,6 +14,19 @@ The October 2026 battle test (`docs/battle-test-findings.md`) found and fixed
 the entries below marked T1 to T9. Read **Security** and **Security defaults**
 before upgrading.
 
+### Fixed
+
+- **ProofRails receipts were dropped from hosted x402 payments.** The hosted
+  service sends `receipt_id`, `receipt_url` and `verify_url` in
+  `PAYMENT-RESPONSE`; the client read only camelCase, so no receipt was ever
+  recorded. Both spellings are now read, and non-string values are ignored.
+- **Evidence verification failed on every genuine hosted receipt.** The service
+  returns `flare_txid` without a `0x` prefix, which an RPC rejects, and writes
+  `public_key.pem` as a bare 32-byte key under `BEGIN ED25519 PUBLIC KEY`, which
+  OpenSSL cannot parse. Both forms are now accepted; a `flare_txid` that is not a
+  hash fails without a chain call, and a key that is not Ed25519 is refused.
+  Verified end to end on Flare mainnet on 2026-11-03.
+
 ### Security
 
 - **Dependency advisories cleared before release.** `npm audit` reported one

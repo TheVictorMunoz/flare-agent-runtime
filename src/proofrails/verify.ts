@@ -15,7 +15,7 @@
  * or that anything satisfies an accounting, tax or regulatory requirement.
  */
 
-import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:crypto';
 import { createPublicClient, decodeEventLog, http, parseAbi, type PublicClient } from 'viem';
 import type { Logger } from '../core/logger.js';
 import type { Address, Hex } from '../core/types.js';
@@ -112,6 +112,42 @@ async function readBoundedBody(response: Response, limit: number): Promise<Buffe
 
 function sha256Buffer(buffer: Buffer): string {
   return `0x${createHash('sha256').update(buffer).digest('hex')}`;
+}
+
+/** DER prefix of an SPKI Ed25519 public key; the 32 raw key bytes follow it. */
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/**
+ * Read the bundle's public key as Ed25519.
+ *
+ * Accepts a standard SPKI PEM, and the form the hosted ProofRails service
+ * writes: a bare 32-byte key, base64, under `BEGIN ED25519 PUBLIC KEY`, which
+ * OpenSSL does not parse. Any key that is not Ed25519 is refused, so the check
+ * cannot be satisfied by a key of a different algorithm.
+ */
+function parseEd25519PublicKey(pem: string): KeyObject {
+  const raw =
+    /-----BEGIN ED25519 PUBLIC KEY-----([A-Za-z0-9+/=\s]+)-----END ED25519 PUBLIC KEY-----/.exec(
+      pem,
+    );
+  let key: KeyObject;
+  if (raw?.[1]) {
+    const bytes = Buffer.from(raw[1].replace(/\s/g, ''), 'base64');
+    if (bytes.length !== 32) {
+      throw new Error(`ED25519 PUBLIC KEY block holds ${bytes.length} bytes, expected 32`);
+    }
+    key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, bytes]),
+      format: 'der',
+      type: 'spki',
+    });
+  } else {
+    key = createPublicKey(pem);
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`public_key.pem is ${String(key.asymmetricKeyType)}, expected ed25519`);
+  }
+  return key;
 }
 
 function normalizeHash(value: string | null | undefined): string | undefined {
@@ -416,7 +452,7 @@ export class EvidenceVerifier {
     }
 
     try {
-      const key = createPublicKey(publicKeyPem.toString('utf8'));
+      const key = parseEd25519PublicKey(publicKeyPem.toString('utf8'));
       const ok = cryptoVerify(null, manifestBytes, key, signature);
       checks.push({
         name: 'manifest_signature',
@@ -457,15 +493,27 @@ export class EvidenceVerifier {
       return;
     }
 
+    // The hosted service sends the hash without a 0x prefix, which an RPC
+    // rejects. Normalize a well-formed hash; refuse anything else unsent.
+    const txHash = /^(0x)?[0-9a-fA-F]{64}$/.test(receipt.flare_txid)
+      ? (normalizeHash(receipt.flare_txid) as Hex)
+      : undefined;
+    if (!txHash) {
+      checks.push({
+        name: 'onchain_anchor',
+        result: 'fail',
+        detail: `Receipt flare_txid is not a transaction hash: ${receipt.flare_txid.slice(0, 80)}`,
+      });
+      return;
+    }
+
     try {
       const anchor = await this.resolveAnchorContract();
       const client =
         this.options.publicClient ??
         (createPublicClient({ transport: http(anchor.rpcUrl) }) as PublicClient);
 
-      const txReceipt = await client.getTransactionReceipt({
-        hash: receipt.flare_txid as Hex,
-      });
+      const txReceipt = await client.getTransactionReceipt({ hash: txHash });
 
       const anchored = txReceipt.logs
         .filter((log) => log.address.toLowerCase() === anchor.address.toLowerCase())
@@ -486,7 +534,7 @@ export class EvidenceVerifier {
         checks.push({
           name: 'onchain_anchor',
           result: 'fail',
-          detail: `Transaction ${receipt.flare_txid} contains no EvidenceAnchored event from ${anchor.address}`,
+          detail: `Transaction ${txHash} contains no EvidenceAnchored event from ${anchor.address}`,
         });
         return;
       }

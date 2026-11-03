@@ -199,19 +199,11 @@ suite('live: x402 on Flare mainnet (SPENDS REAL VALUE)', () => {
     settlementTx = result.payment?.transactionHash;
     receiptId = result.payment?.receiptId;
 
-    if (!receiptId) {
-      // Observed on 2026-08-10: the deployed service returns only success,
-      // transaction, network and payer in PAYMENT-RESPONSE. The documentation
-      // states a receipt reference is included. Recorded rather than asserted,
-      // because the runtime treats receiptId as optional and this is a
-      // service-side discrepancy, not a client defect.
-      console.log('  note: PAYMENT-RESPONSE carried no receiptId; receipt tests will skip');
-      for (const [key, value] of result.response.headers.entries()) {
-        if (/receipt|payment|location/i.test(key)) {
-          console.log(`        header ${key}: ${value.slice(0, 80)}`);
-        }
-      }
-    }
+    // On 2026-08-10 the deployed service sent no receipt reference. Since the
+    // 2026-10-22 backend deploy it sends `receipt_id`; a missing one is now a
+    // failure, not a skip, so this suite cannot pass without the ProofRails leg.
+    console.log(`  receipt: ${String(receiptId)}`);
+    expect(receiptId).toMatch(/^[0-9a-f-]{36}$/);
   }, 180_000);
 
   it('settled as exactly one on-chain transfer of the exact amount', async () => {
@@ -256,7 +248,8 @@ suite('live: x402 on Flare mainnet (SPENDS REAL VALUE)', () => {
     });
     expect(receipt.status).toBe('anchored');
     expect(receipt.bundle_hash).toMatch(/^0x[0-9a-fA-F]{64}$/);
-    expect(receipt.flare_txid).toMatch(/^0x[0-9a-fA-F]{64}$/);
+    // The hosted service sends this without a 0x prefix; the verifier normalizes it.
+    expect(receipt.flare_txid).toMatch(/^(0x)?[0-9a-fA-F]{64}$/);
   }, 480_000);
 
   it('verifies the evidence bundle against the on-chain anchor', async (context) => {

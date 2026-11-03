@@ -9,6 +9,7 @@
 
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
+import { encodeAbiParameters, encodeEventTopics, parseAbiItem, type PublicClient } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
 import { FixedClock } from '../src/core/clock.js';
 import { ProofRailsReceiptFailedError, ProofRailsTimeoutError } from '../src/core/errors.js';
@@ -246,7 +247,9 @@ describe('proofrails: zip reader', () => {
 });
 
 describe('proofrails: evidence verification reports what it checked', () => {
-  function buildSignedBundle(): { zip: Buffer; hash: string } {
+  function buildSignedBundle(
+    options: { keyFormat?: 'spki' | 'proofrails-raw'; tamperSignature?: boolean } = {},
+  ): { zip: Buffer; hash: string } {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     const receiptJson = Buffer.from(JSON.stringify({ id: RECEIPT_ID }), 'utf8');
     const manifest = Buffer.from(
@@ -262,13 +265,18 @@ describe('proofrails: evidence verification reports what it checked', () => {
       'utf8',
     );
     const signature = cryptoSign(null, manifest, privateKey);
+    if (options.tamperSignature) signature[0] = (signature[0] ?? 0) ^ 0xff;
+    // The hosted service writes the bare 32-byte key under its own label
+    // (proofrails/middleware app/bundle.py `_to_pem`), observed 2026-11-03.
+    const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+    const pem =
+      options.keyFormat === 'proofrails-raw'
+        ? `-----BEGIN ED25519 PUBLIC KEY-----\n${spkiDer.subarray(-32).toString('base64')}\n-----END ED25519 PUBLIC KEY-----\n`
+        : publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const zip = buildZip({
       'manifest.json': manifest,
       'manifest.sig': signature,
-      'public_key.pem': Buffer.from(
-        publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-        'utf8',
-      ),
+      'public_key.pem': Buffer.from(pem, 'utf8'),
       'receipt.json': receiptJson,
     });
     return { zip, hash: `0x${createHash('sha256').update(zip).digest('hex')}` };
@@ -308,6 +316,112 @@ describe('proofrails: evidence verification reports what it checked', () => {
     // A skipped on-chain check must not yield an overall pass.
     expect(result.verified).toBe(false);
     expect(result.scope).toMatch(/does not establish/i);
+  });
+
+  describe('public_key.pem as the hosted service writes it', () => {
+    async function signatureCheck(options: Parameters<typeof buildSignedBundle>[0]) {
+      const { zip, hash } = buildSignedBundle(options);
+      const fetchImpl = vi.fn(async (url: string) =>
+        String(url).includes('/v1/iso/receipts/')
+          ? json({
+              id: RECEIPT_ID,
+              status: 'anchored',
+              bundle_hash: hash,
+              bundle_url: 'https://app.proofrails.com/files/x/evidence.zip',
+            })
+          : new Response(zip, { status: 200 }),
+      );
+      const { client } = buildClient(fetchImpl as unknown as typeof fetch);
+      const verifier = new EvidenceVerifier(client, {
+        skipOnchain: true,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      const result = await verifier.verifyReceipt(RECEIPT_ID);
+      return result.checks.find((check) => check.name === 'manifest_signature');
+    }
+
+    it('verifies a signature under a bare 32-byte ED25519 PUBLIC KEY block', async () => {
+      expect((await signatureCheck({ keyFormat: 'proofrails-raw' }))?.result).toBe('pass');
+    });
+
+    it('still fails a bad signature under that key format', async () => {
+      const check = await signatureCheck({ keyFormat: 'proofrails-raw', tamperSignature: true });
+      expect(check?.result).toBe('fail');
+    });
+  });
+
+  describe('flare_txid as the hosted service sends it', () => {
+    const ANCHOR = '0x235f83a74fc9D759D648eC533d2c06712F3Ca5EA';
+    const EVENT = parseAbiItem(
+      'event EvidenceAnchored(bytes32 bundleHash, address indexed sender, uint256 ts)',
+    );
+
+    function setup(flareTxId: string) {
+      const { zip, hash } = buildSignedBundle();
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (String(url).includes('/v1/iso/receipts/')) {
+          return json({
+            id: RECEIPT_ID,
+            status: 'anchored',
+            bundle_hash: hash,
+            // Observed on Flare mainnet 2026-11-03: no 0x prefix.
+            flare_txid: flareTxId,
+            bundle_url: 'https://app.proofrails.com/files/x/evidence.zip',
+          });
+        }
+        if (String(url).includes('contracts.json')) return new Response('', { status: 404 });
+        return new Response(zip, { status: 200 });
+      });
+      const requested: string[] = [];
+      const publicClient = {
+        getTransactionReceipt: vi.fn(async ({ hash: txHash }: { hash: string }) => {
+          requested.push(txHash);
+          return {
+            logs: [
+              {
+                address: ANCHOR.toLowerCase(),
+                topics: encodeEventTopics({
+                  abi: [EVENT],
+                  eventName: 'EvidenceAnchored',
+                  args: { sender: '0x0A617D605a1010a74B8dA756E48D75bCef110ef4' },
+                }),
+                data: encodeAbiParameters(
+                  [{ type: 'bytes32' }, { type: 'uint256' }],
+                  [hash as `0x${string}`, 1n],
+                ),
+              },
+            ],
+          };
+        }),
+      };
+      const { client } = buildClient(fetchImpl as unknown as typeof fetch);
+      const verifier = new EvidenceVerifier(client, {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        publicClient: publicClient as unknown as PublicClient,
+      });
+      return { verifier, requested };
+    }
+
+    it('accepts a transaction hash without the 0x prefix', async () => {
+      const raw = '09fc62817140e4cf769acd53b42eebf8a7396d555bd6518d0b2bdcafed6918ce';
+      const { verifier, requested } = setup(raw);
+
+      const result = await verifier.verifyReceipt(RECEIPT_ID);
+
+      expect(requested).toEqual([`0x${raw}`]);
+      expect(result.checks.find((c) => c.name === 'onchain_anchor')?.result).toBe('pass');
+      expect(result.verified).toBe(true);
+    });
+
+    it('fails, without calling the chain, on a flare_txid that is not a hash', async () => {
+      const { verifier, requested } = setup('not-a-hash');
+
+      const result = await verifier.verifyReceipt(RECEIPT_ID);
+
+      expect(requested).toEqual([]);
+      expect(result.checks.find((c) => c.name === 'onchain_anchor')?.result).toBe('fail');
+      expect(result.verified).toBe(false);
+    });
   });
 
   it('fails the hash check when the served bundle does not match the receipt', async () => {

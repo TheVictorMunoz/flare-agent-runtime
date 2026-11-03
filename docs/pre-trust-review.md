@@ -55,7 +55,7 @@ genuine 409 `nonce_already_used` from the server, and a 5xx during settlement ar
 still only covered by mocks. Reproducing them requires cooperation from the
 service or a fault-injecting proxy.
 
-### B2. EVM broadcast — CLOSED on Coston2, open on mainnet
+### B2. EVM broadcast — CLOSED on Coston2 and on Flare mainnet
 
 **Closed for testnet as of 2026-08-10.** `tests/live/evm-execute.test.ts` runs the
 full path against Coston2 and verifies every result by reading the chain:
@@ -74,7 +74,18 @@ full path against Coston2 and verifies every result by reading the chain:
 LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live
 ```
 
-**Still open:** no transaction has been broadcast on Flare *mainnet*.
+**Closed on Flare mainnet 2026-11-03.** `tests/live/flare-mainnet-execute.test.ts`
+ran the same path on chain 14 with FLR priced by the live FTSO feed, 7/7:
+native transfer `0x100e69c2…a7e8`, `WNat.deposit()` `0xf3a1fd0f…99a3`, WNat
+`transfer` `0xe2effd11…98ec`, approved transfer `0xa2ddda7a…7a1b`. After the
+approved transfer the runtime was closed and reopened over the same SQLite file;
+the consumed approval was refused under the original and a fresh idempotency key,
+and the recipient balance did not move. That is the scenario of the 2026-10-30
+review's NO-GO claim, run live; see `docs/release-adversarial-findings.md`.
+
+```bash
+LIVE_FLARE_MAINNET_EXECUTE_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true FLARE_AGENT_EVM_PRIVATE_KEY=0x… npm run test:live -- tests/live/flare-mainnet-execute.test.ts
+```
 
 **Closed 2026-10-05 by battle test T5:** broadcasts were interrupted on Coston2
 at exact points with real `SIGKILL`s through a fault-injecting RPC proxy. That

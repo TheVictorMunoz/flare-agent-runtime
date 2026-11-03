@@ -257,6 +257,50 @@ describe('x402: policy rejects a mismatched challenge', () => {
 });
 
 describe('x402: the paid retry', () => {
+  it('reads the receipt from the snake_case fields the hosted ProofRails server sends', async () => {
+    // Shape copied from `_add_v2_payment_response` in proofrails/middleware
+    // app/x402.py (deployed 2026-10-22): receipt_id, receipt_url, verify_url.
+    const id = '3b0c4c1e-7f43-4e57-9a43-0f1c2d3e4f50';
+    let call = 0;
+    const fetchImpl = vi.fn(async () =>
+      ++call === 1
+        ? challengeResponse(challenge())
+        : settledResponse({
+            receiptId: undefined,
+            receiptUrl: undefined,
+            verifierUrl: undefined,
+            receipt_id: id,
+            receipt_url: `https://app.proofrails.com/v1/iso/receipts/${id}`,
+            verify_url: 'https://app.proofrails.com/v1/iso/verify',
+          }),
+    );
+    const { client, store } = buildClient(x402Policy(), fetchImpl as unknown as typeof fetch);
+
+    const result = await client.fetch(ENDPOINT, { method: 'POST', body: {} });
+
+    expect(result.payment?.receiptId).toBe(id);
+    expect(result.payment?.receiptUrl).toBe(`https://app.proofrails.com/v1/iso/receipts/${id}`);
+    expect(result.payment?.verifierUrl).toBe('https://app.proofrails.com/v1/iso/verify');
+    expect(result.evidence?.['receiptId']).toBe(id);
+    const [stored] = await store.listX402Payments();
+    expect(stored?.receiptId).toBe(id);
+  });
+
+  it('ignores a receipt reference that is not a plain string', async () => {
+    let call = 0;
+    const fetchImpl = vi.fn(async () =>
+      ++call === 1
+        ? challengeResponse(challenge())
+        : settledResponse({ receiptId: undefined, receipt_id: { $ne: null } }),
+    );
+    const { client } = buildClient(x402Policy(), fetchImpl as unknown as typeof fetch);
+
+    const result = await client.fetch(ENDPOINT, { method: 'POST', body: {} });
+
+    expect(result.payment?.receiptId).toBeUndefined();
+    expect(result.evidence).toBeUndefined();
+  });
+
   it('pays only after authorization, then returns the resource and receipt ids', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

@@ -211,6 +211,26 @@ function toRequestInit(init: X402FetchInit): {
   return { method, headers, body: JSON.stringify(init.body) };
 }
 
+/**
+ * First non-empty string among `names`, read from the settlement response and
+ * then from its `extra`. Anything that is not a short plain string is ignored:
+ * the header is server-controlled input that ends up in the store and in URLs.
+ */
+function settlementField(
+  settle: X402SettleResponse | undefined,
+  ...names: string[]
+): string | undefined {
+  if (!settle) return undefined;
+  const sources = [settle as unknown as Record<string, unknown>, settle.extra ?? {}];
+  for (const source of sources) {
+    for (const name of names) {
+      const value = source[name];
+      if (typeof value === 'string' && value.length > 0 && value.length <= 2048) return value;
+    }
+  }
+  return undefined;
+}
+
 export class X402Client {
   private readonly wallet: AgentWallet;
   private readonly store: Store;
@@ -583,10 +603,11 @@ export class X402Client {
       settle = decodePaymentResponseHeader(responseHeader);
     }
 
-    const receiptId = settle?.receiptId ?? (settle?.extra?.['receiptId'] as string | undefined);
-    const receiptUrl = settle?.receiptUrl ?? (settle?.extra?.['receiptUrl'] as string | undefined);
-    const verifierUrl =
-      settle?.verifierUrl ?? (settle?.extra?.['verifierUrl'] as string | undefined);
+    // The hosted ProofRails server sends snake_case (`receipt_id`, `receipt_url`,
+    // `verify_url`); camelCase and `extra` are accepted for other facilitators.
+    const receiptId = settlementField(settle, 'receiptId', 'receipt_id');
+    const receiptUrl = settlementField(settle, 'receiptUrl', 'receipt_url');
+    const verifierUrl = settlementField(settle, 'verifierUrl', 'verify_url', 'verifier_url');
 
     // A facilitator's success is a claim. When the chain can be read, the
     // payment is settled only if the authorization was actually used (T4).
