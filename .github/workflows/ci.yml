@@ -132,8 +132,8 @@ jobs:
       - run: npm ci --ignore-scripts
 
       # Fully mocked; makes no network calls and spends nothing.
-      - name: give-claude-10
-        run: npx tsx examples/give-claude-10/index.ts
+      - name: give-agent-10
+        run: npx tsx examples/give-agent-10/index.ts
 
   live-reads:
     # Read-only against public endpoints. Never spends and holds no key. Kept

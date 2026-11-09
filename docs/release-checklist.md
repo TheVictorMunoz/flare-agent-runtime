@@ -53,7 +53,7 @@ commit. Rows marked "live" need network and are opt-in.
 | Flare mainnet read-only matrix | **YES** | `LIVE_FLARE_MAINNET_READ_TESTS=true`, 7/7. Chain id, registry, deployed bytecode, three FTSO feeds with bounded age |
 | x402 conformance, no value | **YES** | `tests/x402-conformance.test.ts`, cross-validated against `@x402/core@2.22.0` schemas |
 | Coston2 signed execution | **YES** | Re-run 2026-10-04 on `025dbde` with the repository's Coston2 test key: 8/8 (`LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live`). The earlier NO was stale; `pre-trust-review.md` had it right (battle test T3) |
-| Flare mainnet value test | **NO, by scope** | Requires separate explicit approval. Not required for release; it is a business decision, not a gate |
+| Flare mainnet value test | **YES** | 2026-11-03: x402 payment through ProofRails with receipt verified on all seven checks, and signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain (`tests/live/x402-mainnet.test.ts`, `tests/live/flare-mainnet-execute.test.ts`). XRPL mainnet execution is still untested |
 
 ## Claims and documentation
 
@@ -69,14 +69,12 @@ commit. Rows marked "live" need network and are opt-in.
 
 ## Outstanding before publishing
 
-**First, the battle test.** Before any of the three items below, the runtime has
-to survive sustained adversarial and live use that the author never ran:
-cross-process concurrency, policy fuzzing, fault injection on settlement and
-broadcast, a soak, and a fourth pass at the signer boundary.
-`docs/battle-test.md` is the self-contained brief for that work, written to be
-handed to an independent agent. Its go/no-go list gates everything here.
+The battle test (T1 to T9: cross-process concurrency, policy fuzzing, fault
+injection on settlement and broadcast, a soak, a fourth pass at the signer
+boundary, install rehearsal) is done; results and fixes are in
+`docs/battle-test-findings.md`.
 
-Then three items, none of which code can close:
+Three items remain, none of which code can close:
 
 1. **Repository must be public.** npm provenance is only attestable from a
    public repository's Actions, and branch protection needs it on the free plan.

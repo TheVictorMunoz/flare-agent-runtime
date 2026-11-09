@@ -824,7 +824,7 @@ export async function createFlareAgentRuntime(
     new ChainedPriceResolver([
       new StaticPriceResolver({
         // Stablecoins are pinned by contract address so a USD limit does not
-        // depend on an oracle to price a dollar — and so a counterparty cannot
+        // depend on an oracle to price a dollar, and so a counterparty cannot
         // price its own token by naming it. Volatile assets go through FTSO.
         // Add the tokens your policy allows via `staticPrices`.
         ...DEFAULT_STABLECOIN_PRICES,

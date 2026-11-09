@@ -63,7 +63,7 @@ export interface VerifyResponse {
  * The result of local evidence verification.
  *
  * Deliberately enumerates every individual check and its outcome. A caller must
- * be able to see exactly what was established — a bundle hash matching an
+ * be able to see exactly what was established: a bundle hash matching an
  * on-chain commitment proves integrity and timing of that hash and nothing more.
  */
 export interface EvidenceVerification {

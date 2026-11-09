@@ -5,7 +5,7 @@
  * seed never leaves the object, and no method returns it.
  *
  * Production deployments should implement `XrplSigner` against an HSM, a custody
- * provider, or — when it becomes publicly available — a Protocol Managed Wallet.
+ * provider, or (when it becomes publicly available) a Protocol Managed Wallet.
  */
 
 import { Wallet } from 'xrpl';

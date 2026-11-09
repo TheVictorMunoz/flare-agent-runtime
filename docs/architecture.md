@@ -58,7 +58,7 @@ src/
   actions/         the AgentAction union, normalization, action hashing
   policy/          schema, loader, engine, approvals, price resolvers
   persistence/     store interface, accounting arithmetic, memory + SQLite adapters
-  wallet/          AgentWallet — the only route to a signer
+  wallet/          AgentWallet, the only route to a signer
   signers/         EvmSigner / XrplSigner interfaces, dev signers, Turnkey, PMW hook
   flare/           chains, contract registry, client, FTSO, executor
   x402/            wire types, header codecs, challenge normalization, client
@@ -204,7 +204,7 @@ Compatibility is byte-level with `@x402/core` v2: base64 of UTF-8 JSON, the same
 
 A cross-chain action is a parent workflow of individually inspectable steps.
 Each value-moving step gets a stable idempotency key derived from
-`(workflowId, index, name)` — identical across restarts.
+`(workflowId, index, name)`, identical across restarts.
 
 The important behaviour is what happens when a value-moving step is interrupted:
 it stays `running`, **not** `failed`. The runtime does not know whether the money

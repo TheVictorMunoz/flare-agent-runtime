@@ -1,10 +1,10 @@
 /**
  * Regression tests for the grant-scope bypass.
  *
- * Found on 2026-08-10 while writing the B3 adversarial brief: `assertGrant`
+ * Found on 2026-08-10 while preparing the B3 adversarial review: `assertGrant`
  * checked that a grant was live but never that the request being signed was the
  * action the grant authorised. A grant obtained for a trivial allowed transfer
- * was therefore a bearer token to sign an arbitrary transaction — policy
+ * was therefore a bearer token to sign an arbitrary transaction: policy
  * evaluated action A while the signer produced a signature over transaction B.
  *
  * These tests assert the bypass stays closed. They belong in `tests/attack/`

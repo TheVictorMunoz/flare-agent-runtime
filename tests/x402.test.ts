@@ -3,7 +3,7 @@
  *
  * The 402 challenge is untrusted input from a remote server, so most of these
  * tests are about rejecting a challenge that does not match what the owner
- * authorised — and about never signing a second authorization when the first
+ * authorised, and about never signing a second authorization when the first
  * one's outcome is unclear.
  */
 

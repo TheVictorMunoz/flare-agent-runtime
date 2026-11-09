@@ -2,13 +2,13 @@
  * Count the test inventory and check the figures quoted in README.md.
  *
  * The audit found README claiming 44 attack tests against a suite that
- * contained 46. Nobody wrote a false number on purpose — the suite grew and the
+ * contained 46. Nobody wrote a false number on purpose; the suite grew and the
  * prose did not. A number in documentation that nothing checks is a number that
  * drifts, so this runs inside `npm run verify` and fails the build when the
  * README and the suite disagree.
  *
  * Counting is done by running vitest and reading its reported totals, not by
- * grepping for `it(` — a regex would count commented-out tests, miss
+ * grepping for `it(`. A regex would count commented-out tests, miss
  * `it.each` expansion, and disagree with what actually ran.
  */
 
@@ -86,4 +86,4 @@ if (quotedTotal !== total || quotedAttack !== attack) {
   process.exit(1);
 }
 
-console.log(`test inventory: ${total} total, ${attack} attack — README matches`);
+console.log(`test inventory: ${total} total, ${attack} attack, README matches`);

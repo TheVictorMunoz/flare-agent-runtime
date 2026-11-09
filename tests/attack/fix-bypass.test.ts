@@ -126,7 +126,7 @@ describe('attacking the FLARE-RT-001 envelope binding', () => {
 
 describe('attacking the FLARE-RT-003 URL guard', () => {
   // Written on the theory that a numeric host reaches the resolver as a name,
-  // where Windows getaddrinfo returns ENOTFOUND but glibc parses it as IPv4 —
+  // where Windows getaddrinfo returns ENOTFOUND but glibc parses it as IPv4,
   // which would mean the same input was denied on a developer machine and
   // allowed on the Linux CI runner. The theory was wrong, and the case below
   // records why. These stay as regressions because the property they assert is

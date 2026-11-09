@@ -61,7 +61,7 @@ suite('live: XRPL testnet', () => {
    *
    * `assertXrplEnvelopeWithinPolicy` rejects any field outside a fixed
    * allowlist and requires Fee, Sequence and LastLedgerSequence. That is only
-   * safe if a genuine autofill produces exactly those fields and nothing else —
+   * safe if a genuine autofill produces exactly those fields and nothing else;
    * if xrpl.js ever adds one, every payment starts failing at the signer, and a
    * unit test with a hand-written envelope would never notice.
    *

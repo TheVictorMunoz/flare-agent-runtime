@@ -5,13 +5,13 @@
  * imported dynamically so that installing `flare-agent-runtime` does not drag in
  * a custody provider you may not use.
  *
- * This adapter targets the current supported mechanism — `@turnkey/sdk-server`
+ * This adapter targets the current supported mechanism: `@turnkey/sdk-server`
  * plus `@turnkey/viem`'s `createAccount`, which returns a viem `LocalAccount`
  * whose signing happens inside Turnkey. The obsolete hand-rolled HTTP and
  * stamping code found in the older Flare AI Kit is deliberately not ported; see
  * `docs/research-notes.md`.
  *
- * Not exercised against a live Turnkey organisation in this build — no
+ * Not exercised against a live Turnkey organisation in this build; no
  * credentials were available. The failure modes it can reach without
  * credentials (missing packages, missing configuration) are covered by tests.
  */

@@ -3,7 +3,7 @@
  *
  * USD-denominated policy is only meaningful if the price behind it is real, so
  * this is an explicit abstraction with an FTSO-backed implementation. When a
- * price cannot be resolved confidently — no feed, stale feed, unknown asset —
+ * price cannot be resolved confidently (no feed, stale feed, unknown asset),
  * the resolver returns `null` and the accounting layer denies any window that
  * declared a USD limit. Deterministic unit limits remain available for owners
  * who do not want an oracle in the path at all.

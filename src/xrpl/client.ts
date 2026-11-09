@@ -48,7 +48,7 @@ export interface PreparedXrplPayment {
    */
   ledgerIndexAtPrepare?: number | undefined;
   /**
-   * False when Sequence, Fee and LastLedgerSequence could not be filled in —
+   * False when Sequence, Fee and LastLedgerSequence could not be filled in,
    * typically because the sending account is not funded yet. The transaction is
    * still returned so a prepare-only caller can inspect exactly what would be
    * signed, but it is not submittable as-is.

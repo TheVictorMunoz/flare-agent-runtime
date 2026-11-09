@@ -44,7 +44,7 @@ export interface ProofRailsClientOptions {
   timeoutMs?: number;
   /**
    * How the poll loop waits. Injectable so a test can drive a fixed clock
-   * instead of sleeping in real time — and so the deadline check stays
+   * instead of sleeping in real time, and so the deadline check stays
    * consistent with whatever clock the runtime was given.
    */
   sleep?: (ms: number) => Promise<void>;
@@ -169,7 +169,7 @@ export class ProofRailsClient {
    * Poll until the receipt reaches a terminal state.
    *
    * Bounded and exponential. A timeout resolves as `ProofRailsTimeoutError` with
-   * `recommendedNextAction: 'wait'` — the receipt is not failed, the poll simply
+   * `recommendedNextAction: 'wait'`. The receipt is not failed; the poll simply
    * ran out of budget, and nothing about that justifies another payment.
    */
   async waitForReceipt(

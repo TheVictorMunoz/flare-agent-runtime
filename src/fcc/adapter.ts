@@ -11,7 +11,7 @@
  * `flare-foundation/fce-weather-insurance-x402-agent`: submit an invocation, get
  * a handle, poll until a result or an error, surface both clearly.
  *
- * When reaching an extension costs money — because the proxy is x402-gated — the
+ * When reaching an extension costs money (because the proxy is x402-gated), the
  * payment goes through the same policy path as any other payment. A confidential
  * request body never enters an audit record; only its SHA-256 digest does.
  */

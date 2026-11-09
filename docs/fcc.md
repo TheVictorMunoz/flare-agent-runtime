@@ -37,8 +37,8 @@ functionalities on TEE machines. Each extension declares supported code versions
 
 Each deployment has two parts:
 
-- a **TEE machine** — a confidential VM, not publicly reachable;
-- a **TEE proxy** — publicly reachable, managing queues and results.
+- a **TEE machine**: a confidential VM, not publicly reachable;
+- a **TEE proxy**: publicly reachable, managing queues and results.
 
 The adapter talks to the proxy. It has no opinion about attestation policy and
 does not interpret attestation material; it passes it through so a caller can
@@ -131,7 +131,7 @@ poll     -> pending | completed | failed
   and the proxy's reason.
 - A polling timeout raises `FccInvocationError` with
   `recommendedNextAction: 'wait'` and a message saying to poll again **rather than
-  re-invoking** — re-invoking would submit a second request, and for a paid
+  re-invoking**. Re-invoking would submit a second request, and for a paid
   extension that means paying twice.
 
 ## Policy
@@ -185,9 +185,9 @@ normalized actions rather than on signing mechanics.
 | Paid extension through x402 policy | Implemented, tested |
 | Payload confidentiality in audit | Implemented, tested |
 | Result polling and error surfacing | Implemented, tested |
-| Live run against a real TEE proxy | **Not done** — no proxy available |
-| PMW adapter | **Awaiting upstream availability** — interface only |
-| TEE attestation validation | **Out of scope** — passed through, not interpreted |
+| Live run against a real TEE proxy | **Not done**: no proxy available |
+| PMW adapter | **Awaiting upstream availability**: interface only |
+| TEE attestation validation | **Out of scope**: passed through, not interpreted |
 
 ## Running the example
 

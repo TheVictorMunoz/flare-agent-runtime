@@ -16,7 +16,7 @@ export type StoreConfig =
  * Open a store.
  *
  * SQLite is loaded dynamically so that a Node build without `node:sqlite` still
- * gets a working runtime — with a warning, because cumulative limits then only
+ * gets a working runtime, with a warning, because cumulative limits then only
  * hold for the lifetime of the process.
  *
  * Only a missing module falls back. An error opening or initialising the

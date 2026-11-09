@@ -1,5 +1,5 @@
 /**
- * Live XRPL execution — the full path, for real.
+ * Live XRPL execution: the full path, for real.
  *
  * Opt in with `LIVE_XRPL_EXECUTE_TESTS=true`. This is the only test in the
  * repository that actually moves value: it funds two throwaway accounts from the

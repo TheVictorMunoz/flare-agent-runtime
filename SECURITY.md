@@ -4,13 +4,16 @@
 
 **This software has not been audited by a third-party security firm.**
 
-It has been through **two rounds of independent adversarial review and one
-independent production-readiness audit**, in which a reviewer was asked to break
+It has been through **two rounds of adversarial review and one
+production-readiness audit**, in each of which the reviewer's job was to break
 the signer boundary rather than to confirm it. Seventeen defects were found
 across those rounds and all seventeen are fixed, each with a regression test in
 `tests/attack/`. Findings and remediation are recorded in `docs/b3-findings.md`.
+A nine-task battle test followed in October 2026 (cross-process concurrency,
+fuzzing, x402 fault injection, interrupted broadcasts, live testnet and mainnet
+runs); its findings and fixes are in `docs/battle-test-findings.md`.
 
-Two of those are worth knowing before you trust the count. The audit found a
+Two of them matter before you trust the count. The audit found a
 High severity defect in the same XRPL signing method an earlier round had
 already repaired, and one Medium defect that an earlier *fix* had introduced. A
 subsequent pass over the audit's own remediations found three more. Each round
@@ -20,7 +23,7 @@ why a third-party audit would still be worth doing.
 That is meaningful assurance and it is not an audit. Adversarial review finds
 what a reviewer thought to try; an audit is a systematic examination by a firm
 that carries professional responsibility for the result. This is a wallet-policy
-layer — it stands between an AI agent and a signer — so the difference is worth
+layer (it stands between an AI agent and a signer), so the difference is worth
 stating plainly rather than blurring.
 
 Use on Coston2 and XRPL testnet is well covered. Before putting material value
@@ -36,7 +39,7 @@ has and has not been verified.
   confirmed by reading the chain; a signed XRPL testnet payment confirmed on
   ledger; and one real USD₮0 x402 payment on Flare mainnet, with a duplicate
   request refused and the payer balance unchanged.
-- **Tested against self-authored mocks only:** the x402 induced-failure paths — a
+- **Tested against self-authored mocks only:** the x402 induced-failure paths: a
   connection dropped mid-settlement, a server-issued 409, a 5xx during settlement.
 - **Never executed:** an FXRP mint end to end, contact with a real TEE proxy, a
   Turnkey session, and ProofRails evidence verification against a genuine bundle
@@ -73,9 +76,9 @@ The central claim is that **there is no route from arbitrary caller input to a
 signer that bypasses `AgentWallet.authorize()`**.
 
 It rests on private class fields and grants validated by object identity. If you
-can reach `#evmSigner` or `#xrplSigner` — by prototype manipulation, serialisation
+can reach `#evmSigner` or `#xrplSigner` by prototype manipulation, serialisation
 round-trips, `structuredClone`, the MCP surface, tool registration, or any
-exported API — then the premise of this project is wrong.
+exported API, then the premise of this project is wrong.
 
 That report would be more valuable than any other.
 

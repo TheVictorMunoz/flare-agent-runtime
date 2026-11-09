@@ -78,7 +78,7 @@ const DEFAULT_MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
  * Read a response body, stopping at `limit`.
  *
  * `response.arrayBuffer()` buffers whatever the server chooses to send, so a
- * `Content-Length` header is not a bound — it is a claim, and a chunked
+ * `Content-Length` header is not a bound. It is a claim, and a chunked
  * response makes no claim at all. Streaming and counting is the only bound that
  * holds.
  */

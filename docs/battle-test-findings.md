@@ -1,24 +1,25 @@
 # Battle test findings
 
-Run against `docs/battle-test.md` from commit `1294a99`, on branch
+A nine-task battle test (T1 to T9), run from commit `1294a99` on branch
 `battle-test/2026-10-02`, between 2026-10-02 and 2026-10-05. Windows 11 and
-WSL Ubuntu, Node 22.15.0. T2, T7, T8 and T9 ran as separate agents on their
-own branches, each writing `docs/battle/T<n>.md`; the rest ran here. Every
-finding was written up before its fix, and each fix is its own commit.
+WSL Ubuntu, Node 22.15.0. T2, T7, T8 and T9 ran on their own branches, each
+writing up its results in `docs/battle/T<n>.md`; the rest are recorded here.
+Every finding was written up before its fix, and each fix is its own commit.
 
 ## Verdict
 
 **Ready with named caveats.** T1 to T9 all pass (see the task table). Every
 blocking finding is fixed and pinned by a regression test. The caveats:
 
-- the T4 cases with real value on Flare mainnet were not run, because the
-  brief requires the owner's approval for each such run;
-- the "independent third-party audit" gate stays NO, as the brief requires;
+- the T4 cases with real value on Flare mainnet were not run, because each
+  such run needs the owner's explicit approval;
+- the "independent third-party audit" gate stays NO: there has been no
+  third-party audit;
 - the `0xFE` Smart Account route has not been executed (see Live evidence).
 
 ## Baseline
 
-`npm test` at `1294a99`: 24 files, 455 tests, all passing. Reproduces the brief.
+`npm test` at `1294a99`: 24 files, 455 tests, all passing, matching the expected baseline.
 
 ## Task table
 
@@ -175,7 +176,7 @@ initialising a database must throw.
 per process, with no log line. Eight processes each enforced their own $100.
 
 **Severity.** Low. It is an explicit choice, and `runtime.status()` reports the
-store kind. The brief still requires it to fail loudly.
+store kind. A silent per-process limit should still be loud.
 
 **Minimal fix.** Warn once on open that cumulative limits hold only within this
 process and do not survive a restart.

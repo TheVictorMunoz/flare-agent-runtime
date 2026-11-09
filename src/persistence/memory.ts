@@ -3,7 +3,7 @@
  *
  * Intended for unit tests and dry runs. `reserveSpend` is serialised through a
  * promise-chain mutex so concurrent callers cannot interleave a read of the
- * current total with a write of a new reservation — the same race the durable
+ * current total with a write of a new reservation: the same race the durable
  * adapter closes with a write transaction.
  */
 

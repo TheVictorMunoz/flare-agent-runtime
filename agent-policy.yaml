@@ -1,4 +1,4 @@
-# Flare Agent Runtime — owner policy.
+# Flare Agent Runtime: owner policy.
 #
 # This file is the authority grant. The runtime loads it once and never lets an
 # agent change it: there is no MCP tool that writes policy, and the agent-facing
@@ -10,7 +10,7 @@
 # Defaults in this file are deliberately conservative and point at Coston2.
 
 agent:
-  name: claude
+  name: demo-agent
   # After this instant every write is denied. Keep grants short.
   expiresAt: "2026-12-31T23:59:59Z"
   description: Example grant for local development on Coston2.

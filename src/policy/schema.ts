@@ -3,7 +3,7 @@
  *
  * This file is the owner's authority document. It is loaded once, validated
  * strictly, and thereafter treated as immutable by the runtime. Nothing on the
- * agent-facing surface can mutate it — see `docs/security.md`.
+ * agent-facing surface can mutate it; see `docs/security.md`.
  *
  * Not every default is restrictive, and the difference matters when a section
  * is omitted. Contracts default to deny, undecodable calldata, failed
@@ -235,8 +235,8 @@ export const policySchema = z
         /**
          * Ceiling on the `Fee` field of a signed XRPL transaction, in drops.
          *
-         * The fee is not derivable from the authorized action — the executor
-         * autofills it from ledger load — so it cannot be bound by equality and
+         * The fee is not derivable from the authorized action (the executor
+         * autofills it from ledger load), so it cannot be bound by equality and
          * is bounded by policy instead, exactly as `gas.maxFeePerGasWei` bounds
          * the EVM side. A reference transaction costs 10 drops; the default
          * leaves three orders of magnitude of headroom for load spikes while

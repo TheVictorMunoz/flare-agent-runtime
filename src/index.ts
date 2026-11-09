@@ -1,8 +1,8 @@
 /**
  * Flare Agent Runtime.
  *
- * Permissioned economic authority for AI agents across Flare, XRP, x402 paid
- * services and confidential compute — with policy enforced outside the LLM.
+ * Spending policy for AI agents on Flare, XRPL and x402 paid APIs, enforced in
+ * code outside the model.
  */
 
 export { createFlareAgentRuntime, FlareAgentRuntime } from './runtime.js';

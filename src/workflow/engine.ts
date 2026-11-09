@@ -12,7 +12,7 @@
  * The point of persisting it is narrow and important: after a crash, the runtime
  * must not repeat step 1. Every value-moving step is stamped with a stable
  * idempotency key derived from the workflow id and the step index, and a step
- * that is already `running` or `completed` is never re-executed — it is surfaced
+ * that is already `running` or `completed` is never re-executed; it is surfaced
  * for reconciliation instead.
  */
 

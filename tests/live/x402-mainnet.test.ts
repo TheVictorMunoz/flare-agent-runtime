@@ -1,5 +1,5 @@
 /**
- * Live x402 on Flare mainnet — the real thing.
+ * Live x402 on Flare mainnet: the real thing.
  *
  * **THIS SPENDS REAL MONEY.** A successful run transfers real USD₮0 on Flare
  * mainnet and creates an irreversible settlement transaction. It is gated behind
@@ -15,7 +15,7 @@
  * This suite exists to close item B1 of `docs/pre-trust-review.md`: the claim
  * that this runtime never pays twice has, until now, only ever been checked
  * against a mock server written by the same author. The decisive assertion here
- * is not that the payment works — it is that **exactly one** on-chain transfer
+ * is not that the payment works; it is that **exactly one** on-chain transfer
  * results, even when a duplicate request is attempted.
  */
 

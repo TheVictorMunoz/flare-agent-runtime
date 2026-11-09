@@ -2,7 +2,7 @@
  * Basic agent.
  *
  * Reads chain state, normalizes an action, simulates it and asks policy for a
- * ruling — all without a signer and without spending anything.
+ * ruling, all without a signer and without spending anything.
  *
  * Run:  npm run example:basic
  *

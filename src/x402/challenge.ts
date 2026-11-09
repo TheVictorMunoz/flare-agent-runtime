@@ -2,8 +2,8 @@
  * Challenge normalization.
  *
  * A 402 is untrusted input from a remote server. This module turns it into a
- * normalized `X402PaymentAction` and validates the structural claims — CAIP-2
- * shape, address shape, integer amount, sane validity window — before the policy
+ * normalized `X402PaymentAction` and validates the structural claims (CAIP-2
+ * shape, address shape, integer amount, sane validity window) before the policy
  * engine sees it. Structural rejection here and policy rejection there are
  * separate layers on purpose.
  */

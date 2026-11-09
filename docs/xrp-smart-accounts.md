@@ -48,7 +48,7 @@ payment-reference instructions, executed by `executeInstruction`, where an
 ## Smart Accounts
 
 An XRPL address controls a Flare account without holding FLR. The
-`MasterAccountController` resolves — or CREATE2-deploys — a `PersonalAccount` for
+`MasterAccountController` resolves (or CREATE2-deploys) a `PersonalAccount` for
 each XRPL address, and dispatches instructions carried in XRPL `Payment` memos.
 
 `MasterAccountController` is an EIP-2535 diamond. Registry name:
@@ -62,7 +62,7 @@ than assuming that.
 |---|---|---|
 | `getPersonalAccount(string xrplOwner)` | PersonalAccounts | Deterministic Flare address |
 | `getBalances(string xrplOwner)` | Reader | native, wNat, fXrp, vault positions |
-| `isSmartAccount(address)` | Reader | `(bool, string xrplOwner)` — reverse lookup |
+| `isSmartAccount(address)` | Reader | `(bool, string xrplOwner)`, reverse lookup |
 | `getNonce(address personalAccount)` | MemoInstructions | Instruction nonce |
 | `getExecutor(address personalAccount)` | MemoInstructions | Configured executor |
 | `isTransactionIdUsed(bytes32)` | MemoInstructions | Replay protection |
@@ -118,10 +118,10 @@ contract authors confirmed this on 2026-10-02 and reproduced the test vector in
 
 ### Roles this SDK does not perform
 
-- **Operator** — watches a designated XRPL address, requests FDC `Payment`
+- **Operator**: watches a designated XRPL address, requests FDC `Payment`
   attestations and submits proofs to `executeInstruction`, `reserveCollateral` or
   `executeDepositAfterMinting`.
-- **Executor** — for direct minting, observes and calls
+- **Executor**: for direct minting, observes and calls
   `AssetManager.executeDirectMinting`, taking a fee from the minted FXRP.
 
 These are separate infrastructure. The runtime prepares and evaluates; it does not
@@ -187,7 +187,7 @@ Workflow
 ```
 
 Each value-moving step gets a stable idempotency key from
-`(workflowId, index, name)` — identical across restarts.
+`(workflowId, index, name)`, identical across restarts.
 
 **The property that matters:** a value-moving step that fails or is interrupted
 stays `running`, not `failed`, and the workflow moves to `needs_reconciliation`.
@@ -295,7 +295,7 @@ npm run example:xrp
 ```
 
 Live Coston2 and XRPL testnet reads, prepare-only, nothing signed. With
-`FLARE_AGENT_XRPL_SEED` set and `--submit`, it signs and submits — after policy.
+`FLARE_AGENT_XRPL_SEED` set and `--submit`, it signs and submits, after policy.
 
 ## Known gaps
 

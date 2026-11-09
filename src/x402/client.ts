@@ -266,7 +266,7 @@ export class X402Client {
    * The single outbound door.
    *
    * Every request this client makes goes through here, so `inspect` and `fetch`
-   * cannot drift apart on what they consider a legal destination — the audit
+   * cannot drift apart on what they consider a legal destination. The audit
    * found the check missing from both, and one guard is harder to half-apply
    * than two.
    */
@@ -315,7 +315,7 @@ export class X402Client {
   }
 
   /**
-   * Fetch a resource, paying if — and only if — the owner's policy authorises
+   * Fetch a resource, paying if, and only if, the owner's policy authorises
    * the exact payment the server demanded.
    */
   async fetch(url: string, init: X402FetchInit = {}): Promise<X402FetchResult> {
@@ -532,7 +532,7 @@ export class X402Client {
     // straight to the store, and `endpoint`/`resource`/`businessReference` are
     // caller text: an `?api_key=` in the URL was persisted verbatim
     // (FLARE-RT-004). Request headers and bodies are deliberately not persisted
-    // at all — nothing above copies them into the record.
+    // at all: nothing above copies them into the record.
     await this.store.createX402Payment({
       ...record,
       endpoint: boundedText(record.endpoint),

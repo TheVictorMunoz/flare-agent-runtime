@@ -121,7 +121,7 @@ export class AgentWallet {
   /**
    * Grants that have signed and may still be settled.
    *
-   * Bookkeeping — `markSubmitted`, `settle`, `release` — must keep working after
+   * Bookkeeping (`markSubmitted`, `settle`, `release`) must keep working after
    * a grant has been consumed, or a signed transaction could never be recorded.
    *
    * Entries leave this set only through `retireGrant`, which runs on settle and
@@ -136,7 +136,7 @@ export class AgentWallet {
    * Ceiling on grants that have signed but not settled.
    *
    * Unsettled signed grants are outstanding liabilities, not cache entries, so
-   * the response to too many of them is to stop signing and say so — not to
+   * the response to too many of them is to stop signing and say so, not to
    * forget one. Reaching this ceiling means settle/release is not being called,
    * which is an operator problem that must surface rather than accumulate.
    */
@@ -167,7 +167,7 @@ export class AgentWallet {
    * How many grants have signed and not yet settled or released.
    *
    * These are the in-process records that let `settle`/`release` recognise a
-   * grant. They do not survive a restart — the durable record of the same work
+   * grant. They do not survive a restart; the durable record of the same work
    * is the spend ledger, where a signed action sits in `reserved` or
    * `submitted` until it is closed out. After a crash, recover by listing those
    * states through the store rather than by expecting a grant object to still
@@ -578,8 +578,8 @@ export class AgentWallet {
   /**
    * Bound the fee fields the caller supplied.
    *
-   * `nonce`, `gas` and the fee caps cannot be derived from the action — the
-   * executor reads them from the chain at execution time — so they cannot be
+   * `nonce`, `gas` and the fee caps cannot be derived from the action (the
+   * executor reads them from the chain at execution time), so they cannot be
    * bound by equality. They are bounded by policy instead. Leaving them
    * unchecked meant a grant for a 1 wei transfer could authorise a signature
    * over a transaction whose fee alone was economically catastrophic (B3-02).
@@ -829,8 +829,8 @@ export class AgentWallet {
    * 1000000000` (1000 XRP) to the signer, and `tfPartialPayment` could turn
    * `Amount` from an exact delivery into a ceiling (FLARE-RT-001).
    *
-   * The fee, sequence and expiry cannot be bound by equality — the executor
-   * autofills them from the ledger — so this mirrors `assertFeeWithinPolicy`
+   * The fee, sequence and expiry cannot be bound by equality (the executor
+   * autofills them from the ledger), so this mirrors `assertFeeWithinPolicy`
    * on the EVM side: mandatory presence, type checks, and a policy ceiling.
    * Everything outside the known set is rejected rather than ignored, so a
    * field added by a future XRPL amendment cannot silently ride along.
@@ -865,7 +865,7 @@ export class AgentWallet {
     }
 
     // A ceiling that only applies when the caller chooses to send the field is
-    // not a ceiling, so presence is mandatory — the same reasoning that makes
+    // not a ceiling, so presence is mandatory: the same reasoning that makes
     // `gas` and `maxFeePerGas` mandatory for EVM.
     const integerOf = (name: string): bigint | undefined => {
       const raw = tx[name];

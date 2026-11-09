@@ -2,8 +2,8 @@
  * Action hashing.
  *
  * An approval is bound to an action hash. If any field that matters to the
- * owner changes — amount, recipient, calldata, token, network, facilitator,
- * endpoint — the hash changes and the old approval no longer applies.
+ * owner changes (amount, recipient, calldata, token, network, facilitator,
+ * endpoint), the hash changes and the old approval no longer applies.
  *
  * `taskId` and `idempotencyKey` are deliberately excluded: they are bookkeeping,
  * not authority, and including them would let a caller invalidate an approval by

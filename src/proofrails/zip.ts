@@ -27,8 +27,8 @@ export interface ZipEntry {
  *
  * An evidence bundle arrives from a URL on a receipt, so its contents are not
  * the runtime's to trust. Deflate reaches roughly 1000:1 on repetitive input,
- * which is what makes a few kilobytes of ZIP into gigabytes of resident memory
- * — the classic decompression bomb, and FLARE-RT-005. Every limit below is
+ * which is what makes a few kilobytes of ZIP into gigabytes of resident memory:
+ * the classic decompression bomb, and FLARE-RT-005. Every limit below is
  * checked from the central directory *before* any inflate runs, so a hostile
  * archive is refused rather than survived.
  *
@@ -47,7 +47,7 @@ export interface ZipLimits {
    *
    * Set well above what ordinary content reaches. Evidence bundles are JSON and
    * XML, which are repetitive enough to compress one or two orders of magnitude
-   * on their own, so a tight ratio would reject real bundles — and a limit that
+   * on their own, so a tight ratio would reject real bundles, and a limit that
    * fires on legitimate input is one an operator raises until it never fires.
    * The absolute byte caps above are the real bound; this is the cheap check
    * that avoids spending CPU inflating something obviously hostile.
@@ -118,8 +118,8 @@ export function listZipEntries(buffer: Buffer, maxEntries = Number.POSITIVE_INFI
 /**
  * Check one entry's declared sizes before anything is inflated.
  *
- * The declared size is what a bomb lies about, so it is not trusted on its own
- * — `readZipEntry` caps the actual inflate output as well. Checking it here is
+ * The declared size is what a bomb lies about, so it is not trusted on its own;
+ * `readZipEntry` caps the actual inflate output as well. Checking it here is
  * what makes a hostile archive cheap to reject.
  */
 function assertEntryWithinLimits(entry: ZipEntry, limits: ZipLimits): void {

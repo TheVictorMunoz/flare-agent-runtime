@@ -8,13 +8,13 @@ is not lost even though nothing was verbatim-copied.
 
 ---
 
-## flare-foundation/flare-ai-kit — Apache-2.0
+## flare-foundation/flare-ai-kit (Apache-2.0)
 
 Copyright the Flare Foundation contributors.
 <https://github.com/flare-foundation/flare-ai-kit>
 
 **Derived:** the wallet permission model in
-`src/flare_ai_kit/wallet/permissions.py` — `PolicyAction` as ALLOW / DENY /
+`src/flare_ai_kit/wallet/permissions.py`: `PolicyAction` as ALLOW / DENY /
 REQUIRE_APPROVAL, per-transaction and daily value limits, time-window rate
 limiting, allowed and blocked destinations, contract-interaction restrictions, gas
 limits, and "most restrictive action wins" aggregation.
@@ -37,7 +37,7 @@ Apache-2.0 permits this use. The license text is at
 
 ---
 
-## flare-foundation/flare-ai-skills — MIT
+## flare-foundation/flare-ai-skills (MIT)
 
 Copyright the Flare Foundation contributors.
 <https://github.com/flare-foundation/flare-ai-skills>
@@ -55,7 +55,7 @@ knowledge.
 
 No `LICENSE` file was present when the repository was inspected on 2026-08-10.
 
-**Derived:** the architectural pattern only — a public TEE proxy fronting a
+**Derived:** the architectural pattern only: a public TEE proxy fronting a
 non-public TEE machine, with submit-then-poll invocation semantics, MCP exposure
 and an x402 gateway. Its `.mcp.json` / `.cursor/mcp.json` informed the shape of the
 configuration examples.
@@ -96,9 +96,9 @@ Contract addresses are resolved at runtime from
 `https://docs.proofrails.com/contracts.json`; the in-source constant is a
 documented fallback.
 
-The stated boundaries — not a generic public facilitator, ISO 20022-*style* rather
+The stated boundaries (not a generic public facilitator, ISO 20022-*style* rather
 than certified, anchoring proves hash integrity and timing rather than offchain
-truth — are reproduced in `docs/proofrails.md` and in the verifier's `scope` field
+truth) are reproduced in `docs/proofrails.md` and in the verifier's `scope` field
 so integrations do not overstate them.
 
 ---

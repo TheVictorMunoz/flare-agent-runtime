@@ -6,7 +6,7 @@
  *
  *   - no tool returns a private key, seed, API key or signer handle;
  *   - no tool mutates policy;
- *   - `approval_approve` and `approval_reject` are absent — approving is an
+ *   - `approval_approve` and `approval_reject` are absent: approving is an
  *     owner action performed through the CLI, out of band from the agent;
  *   - there is no "sign arbitrary bytes" tool;
  *   - every write goes through `runtime.execute`, which runs the full gate.
@@ -494,7 +494,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Execute a Smart Account instruction',
       description:
-        'Prepare, evaluate and — when an XRPL signer is configured — sign and submit the XRPL payment carrying the instruction. Fails cleanly with SIGNER_UNAVAILABLE when no signer is present.',
+        'Prepare, evaluate and (when an XRPL signer is configured) sign and submit the XRPL payment carrying the instruction. Fails cleanly with SIGNER_UNAVAILABLE when no signer is present.',
       inputSchema: {
         xrplAccount: z.string().min(25),
         amountDrops: amountSchema,

@@ -9,7 +9,7 @@ Everything here was checked against the live machine-readable documentation on
 returning HTTP 502 at the time, so route names come from the documented API
 reference rather than from the deployed spec. The docs are explicit that an agent
 should fetch the OpenAPI and require the intended operation to exist before
-relying on it — do that in production.
+relying on it. Do that in production.
 
 ## What it produces
 
@@ -75,7 +75,7 @@ header, it persists:
 - processing state
 
 The nonce is the replay-protection key, and it is written **before** the signed
-request leaves the process — which is what makes a lost response reconcilable.
+request leaves the process, which is what makes a lost response reconcilable.
 
 ## Deduplication and retries
 
@@ -118,7 +118,7 @@ The result carries an explicit `scope`:
 Report that qualification to users. "Verified" on its own overstates it.
 
 The ZIP is read in-tree (`src/proofrails/zip.ts`) rather than through an archive
-dependency — a security-sensitive package should not grow its attack surface to
+dependency: a security-sensitive package should not grow its attack surface to
 open a file.
 
 ## Contracts
@@ -264,7 +264,7 @@ signature, so they add no information a recipient could not compute. Set
 
 The documentation shows `bundle_url` as
 `https://app.proofrails.com/files/{receipt_id}/evidence.zip`. The deployed API
-returns `/files/{receipt_id}/evidence.zip` — a path. Passing that to `fetch`
+returns `/files/{receipt_id}/evidence.zip`, a path. Passing that to `fetch`
 throws, so any verifier that assumes the documented shape fails on every real
 receipt. `resolveArtifactUrl` resolves either form against the API base.
 
@@ -273,7 +273,7 @@ receipt. `resolveArtifactUrl` resolves either form against the API base.
 A receipt created on 2026-08-10 for a confirmed mainnet settlement was still
 `pending` after 20 minutes, with no bundle hash, no anchor transaction and an
 empty anchor list. `/v1/iso/events/{rid}` timed out. Treat `anchored` as
-eventual, not prompt, and do not interpret a long `pending` as failure — the
+eventual, not prompt, and do not interpret a long `pending` as failure; the
 runtime's polling deliberately reports a timeout as `wait`.
 
 ### The deployed endpoint returns no receipt reference

@@ -1,7 +1,7 @@
 {
   "name": "flare-agent-runtime",
   "version": "0.1.0",
-  "description": "Permissioned economic authority for AI agents across Flare, XRP, x402 paid services and confidential compute. Policy enforcement lives outside the LLM.",
+  "description": "Spending policy for AI agents on Flare, XRPL and x402 paid APIs, enforced in code outside the model.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -64,7 +64,7 @@
     "example:x402": "tsx examples/x402-proofrails/index.ts",
     "example:xrp": "tsx examples/xrp-smart-account/index.ts",
     "example:fcc": "tsx examples/fcc-tool/index.ts",
-    "example:give-claude-10": "tsx examples/give-claude-10/index.ts",
+    "example:give-agent-10": "tsx examples/give-agent-10/index.ts",
     "check:platform": "node scripts/check-platform.mjs",
     "count:tests": "node scripts/count-tests.mjs",
     "coverage": "vitest run --project unit --coverage",

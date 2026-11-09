@@ -9,7 +9,7 @@
  *
  * This is needed because not every endpoint can be pointed at a closed port by
  * configuration: the XRPL client and the ProofRails client have no environment
- * override, and the brief requires no network at all.
+ * override, and the test must make no network connection at all.
  */
 
 import { appendFileSync } from 'node:fs';

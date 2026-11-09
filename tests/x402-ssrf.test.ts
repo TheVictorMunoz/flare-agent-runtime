@@ -9,7 +9,7 @@
  *
  * Every test here injects `fetchImpl` and asserts on `calls.length`. A test
  * that only checked the thrown error would pass even if the request had
- * already gone out — and the request going out *is* the vulnerability, since
+ * already gone out, and the request going out *is* the vulnerability, since
  * the body has been read by then.
  */
 

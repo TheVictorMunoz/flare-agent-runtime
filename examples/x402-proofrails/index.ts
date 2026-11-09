@@ -127,7 +127,7 @@ async function main(): Promise<void> {
           'Note that this example uses the real hosted tuple, which is Flare mainnet\n' +
           '(eip155:14). A development signer is refused on chain 14 unless you set\n' +
           'FLARE_AGENT_ALLOW_MAINNET=true, because that path spends real USD₮0.\n' +
-          'For a safe end-to-end signed walkthrough, run: npm run example:give-claude-10',
+          'For a safe end-to-end signed walkthrough, run: npm run example:give-agent-10',
       );
       return;
     }

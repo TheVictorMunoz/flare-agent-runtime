@@ -20,8 +20,8 @@ const MNEMONIC_PATTERN = /\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/g;
  * Query parameter names whose *value* is a credential.
  *
  * Kept separate from `SECRET_KEY_PATTERN` because the tolerances differ. A bare
- * `key` or `sig` is far too broad for an object property — it would redact
- * `idempotencyKey` and `publicKey` — but as a query parameter it is almost
+ * `key` or `sig` is far too broad for an object property (it would redact
+ * `idempotencyKey` and `publicKey`), but as a query parameter it is almost
  * always an API key or a request signature.
  */
 const SECRET_QUERY_PATTERN =
@@ -31,7 +31,7 @@ const SECRET_QUERY_PATTERN =
 const URL_PATTERN = /https?:\/\/[^\s"'<>()\][{}\\|^`]+/gi;
 
 /**
- * `Authorization: Bearer <token>` and friends, wherever they appear — a header
+ * `Authorization: Bearer <token>` and friends, wherever they appear: a header
  * value, a curl line in an error message, a serialized request record.
  */
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Token|ApiKey)\s+([A-Za-z0-9\-._~+/=]{8,})/gi;

@@ -2,7 +2,7 @@
  * Regression tests for FLARE-RT-001.
  *
  * The audited code compared the payment identity fields of an XRPL transaction
- * — TransactionType, Account, Destination, Amount, DestinationTag, Memos — and
+ * (TransactionType, Account, Destination, Amount, DestinationTag, Memos) and
  * signed whatever else the caller put in the object. Every one of those extra
  * fields is covered by the signature. The recorded proof of concept held a
  * legitimate 1 XRP payment grant and reached the signer with `Fee:

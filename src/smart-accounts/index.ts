@@ -9,9 +9,9 @@
  * Two memo opcodes exist for the direct-minting flow. Both start with the same
  * 10-byte header, `opcode | walletId (1 byte) | executorFeeUBA (8 bytes, big
  * endian)`:
- *   0xFE — header, then `keccak256(abi.encode(PackedUserOperation))`, 42 bytes
+ *   0xFE: header, then `keccak256(abi.encode(PackedUserOperation))`, 42 bytes
  *          in all; the operation bytes are delivered off-chain by an executor;
- *   0xFF — header, then the full ABI-encoded `PackedUserOperation` inline.
+ *   0xFF: header, then the full ABI-encoded `PackedUserOperation` inline.
  *
  * The executor and the operator are separate infrastructure roles. This SDK does
  * not perform them and does not pretend to: it prepares the XRPL transaction and
@@ -344,7 +344,7 @@ export class SmartAccounts {
    * Build the XRPL payment that carries a Smart Account instruction.
    *
    * Returns a normalized action, so the XRP movement is evaluated by the same
-   * policy engine as everything else — the fact that an action spans XRPL and
+   * policy engine as everything else. The fact that an action spans XRPL and
    * Flare does not exempt it.
    */
   async prepareInstruction(options: {

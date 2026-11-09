@@ -6,7 +6,7 @@
  * are how `settle`, `markSubmitted` and `release` recognise a grant that has
  * already produced a signature. Evicting one revoked the ability to reconcile
  * a transaction that may already have been broadcast, and the trigger was
- * unrelated traffic — the audit PoC signed 513 grants and the settlement of
+ * unrelated traffic: the audit PoC signed 513 grants and the settlement of
  * the first was rejected.
  *
  * The property under test: nothing removes a grant from the consumed set

@@ -38,7 +38,7 @@ policy engine, and it is ordinary deterministic code that a model cannot reach.
 
 Anything on the left is treated as data: normalized, validated and evaluated. The
 intent is that it never becomes an instruction to the trusted side. No API in this
-runtime reads a response for configuration, and policy is loaded once at startup —
+runtime reads a response for configuration, and policy is loaded once at startup,
 but "no path exists" is a claim about all of the code at once, which is precisely
 the kind of claim a single author is worst placed to confirm.
 
@@ -89,7 +89,7 @@ record and every MCP tool result.
 `allowMainnet` is set, via `FLARE_AGENT_ALLOW_MAINNET=true`. Pointing a
 development key at real funds should be an act, not an accident.
 
-This fired during development: the "give Claude $10" demo used the real hosted
+This fired during development: the "give an agent $10" demo used the real hosted
 ProofRails tuple, which is Flare mainnet, and the guard stopped it. The demo was
 retargeted to Coston2 rather than the guard weakened.
 

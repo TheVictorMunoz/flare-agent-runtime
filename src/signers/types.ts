@@ -3,7 +3,7 @@
  *
  * Deliberately narrow. A signer exposes an address and the ability to produce a
  * signature over a *specific, structured* payload. There is no `signRaw`, no
- * `exportKey` and no way to retrieve secret material — not because callers are
+ * `exportKey` and no way to retrieve secret material. Not because callers are
  * trusted to avoid it, but because the method does not exist.
  *
  * Adding a new custody provider means implementing one of these interfaces. No

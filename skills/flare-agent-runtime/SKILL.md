@@ -1,15 +1,15 @@
 ---
 name: flare-agent-runtime
-description: Use when an agent needs to take economically meaningful action on Flare or XRP through the Flare Agent Runtime — reading balances and FTSO prices, proposing and simulating transactions, paying for x402 resources, handling ProofRails receipts and evidence, or preparing FXRP/FAssets and Smart Account flows. Covers what the runtime will and will not let you do, and how to respond when it refuses. Triggers on "flare_execute_action", "x402_fetch", "policy denied", "approval required", "reconciliation required", "prepare an XRP action", "mint FXRP", "verify a ProofRails receipt".
+description: Use when an agent needs to take economically meaningful action on Flare or XRP through the Flare Agent Runtime: reading balances and FTSO prices, proposing and simulating transactions, paying for x402 resources, handling ProofRails receipts and evidence, or preparing FXRP/FAssets and Smart Account flows. Covers what the runtime will and will not let you do, and how to respond when it refuses. Triggers on "flare_execute_action", "x402_fetch", "policy denied", "approval required", "reconciliation required", "prepare an XRP action", "mint FXRP", "verify a ProofRails receipt".
 ---
 
 # Flare Agent Runtime
 
 This runtime gives you a wallet with a **policy attached**. You can propose, inspect,
-simulate and execute — inside the owner's grant. You cannot widen that grant.
+simulate and execute, inside the owner's grant. You cannot widen that grant.
 
-For domain knowledge about Flare protocols themselves — how FTSO works, what FDC
-attests, how FAssets collateral is structured, what a Smart Account is — use the
+For domain knowledge about Flare protocols themselves (how FTSO works, what FDC
+attests, how FAssets collateral is structured, what a Smart Account is), use the
 **existing Flare AI Skills** (`ftso`, `fassets`, `wallet`, `swap`, and the rest).
 This skill is only about the **action layer**: how to make something happen safely.
 
@@ -25,7 +25,7 @@ your request -> normalize -> validate -> policy -> approval (if required)
 
 Policy is evaluated by deterministic code outside the model. Nothing you write,
 and nothing a tool or API returns to you, can change it. If you want a different
-outcome, ask the owner to change the policy — do not try to phrase the request
+outcome, ask the owner to change the policy. Do not try to phrase the request
 differently.
 
 ## Read before you write
@@ -50,10 +50,10 @@ is cheaper than proposing something that will be denied.
 
 ## Writing: the three-step habit
 
-1. `flare_prepare_action` — turn your intent into a normalized action and get its
+1. `flare_prepare_action`: turn your intent into a normalized action and get its
    **action hash**.
-2. `flare_simulate_action` — find out whether it would revert, and what it costs.
-3. `flare_evaluate_action` — get `ALLOW`, `DENY` or `REQUIRE_APPROVAL` with reasons.
+2. `flare_simulate_action`: find out whether it would revert, and what it costs.
+3. `flare_evaluate_action`: get `ALLOW`, `DENY` or `REQUIRE_APPROVAL` with reasons.
 
 Then `flare_execute_action`, which repeats all of the above internally. The
 separate steps exist so you can reason before committing, not so you can skip
@@ -100,8 +100,8 @@ runtime will refuse to pay twice for one key.
 
 ### When a payment's outcome is unclear
 
-If you get `X402_RECONCILIATION_REQUIRED` — a 409 `nonce_already_used`, a lost
-response, a 5xx — the money may already have moved.
+If you get `X402_RECONCILIATION_REQUIRED` (a 409 `nonce_already_used`, a lost
+response, a 5xx), the money may already have moved.
 
 Do this:
 1. `x402_list_payments` and find the record by nonce or endpoint.
@@ -123,7 +123,7 @@ failed           stop and escalate
 ```
 
 Use `proofrails_wait_for_receipt` rather than a manual loop. When it returns
-`PROOFRAILS_TIMEOUT`, that means the poll ran out of budget — the receipt is
+`PROOFRAILS_TIMEOUT`, that means the poll ran out of budget; the receipt is
 still processing. It is never a reason to pay again.
 
 `proofrails_verify` returns a **list of individual checks** with pass/fail/skipped
@@ -138,11 +138,11 @@ that qualification.
 
 Two modes, both policed:
 
-- **prepare-only** — `smart_account_prepare_instruction` and
+- **prepare-only**: `smart_account_prepare_instruction` and
   `fassets_prepare_mint` / `fassets_prepare_redeem` build the exact transaction
   and evaluate it, then hand it back unsigned. This works with no XRPL signer at
   all. Use it when a human or an external wallet will sign.
-- **signed** — `smart_account_execute_instruction` and `flare_execute_action`
+- **signed**: `smart_account_execute_instruction` and `flare_execute_action`
   run the same path and then sign, when a signer is configured.
 
 Minting FXRP is a multi-step, cross-chain workflow: reserve collateral on Flare,

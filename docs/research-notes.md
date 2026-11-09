@@ -114,12 +114,12 @@ out or maintaining a bridge.
 
 The XRPL AI starter kit and its `xrpl-payments` / `xrpl-agent-wallet` skills do
 two things well: they separate payment *knowledge* from wallet *execution*, and
-they keep agent ergonomics simple. Both ideas are honoured — knowledge lives in
+they keep agent ergonomics simple. Both ideas are honoured: knowledge lives in
 Flare AI Skills, execution lives here.
 
 Not cloned, because Flare's problem is larger. XRPL makes payments agent-native;
 Flare has the primitives for cross-chain financial *authority*, which needs
-policy, approvals, simulation, evidence and cross-chain workflow state — none of
+policy, approvals, simulation, evidence and cross-chain workflow state, none of
 which a payments-only design has to solve.
 
 ### Specific Flare dApp integrations
@@ -153,7 +153,7 @@ the free feeds. Feed IDs are derived, not tabulated: category byte `0x01` plus t
 ASCII name, right-padded to 21 bytes. `FLR/USD` →
 `0x01464c522f55534400000000000000000000000000`.
 
-Live values read: FLR/USD, XRP/USD, USDT/USD — all with fresh timestamps.
+Live values read: FLR/USD, XRP/USD, USDT/USD, all with fresh timestamps.
 
 ### FAssets
 
@@ -174,8 +174,8 @@ Confirmed by live call on Coston2: `lotSize() = 10000000`,
 `assetMintingDecimals() = 6`, `fAsset() = 0x0b6A…3dc7`,
 `collateralReservationFee(1) ≈ 1.7 FLR`, and a populated available-agents list.
 
-**Upstream difference worth noting:** the deployed `reserveCollateral` signature is
-`(address agentVault, uint256 lots, uint256 maxMintingFeeBIPS, address executor)` —
+**Upstream difference:** the deployed `reserveCollateral` signature is
+`(address agentVault, uint256 lots, uint256 maxMintingFeeBIPS, address executor)`:
 four arguments, no `underlyingAddresses` array. Some older documentation and
 examples show a different arity.
 
@@ -194,7 +194,7 @@ Live calls on Coston2:
 Machine-readable indexes fetched successfully. `openapi.json` returned **HTTP 502**
 during this build, so routes were taken from the documented API reference. The
 ProofRails agent guidance itself says to fetch the OpenAPI and require the intended
-operation to exist — production integrations should.
+operation to exist; production integrations should.
 
 Confirmed from `contracts.json` (Flare mainnet, chain 14):
 `EvidenceAnchor 0x235f…a5EA`, `X402Facilitator 0xa78F…a4aE`,
@@ -239,6 +239,6 @@ No source files were copied from any upstream repository. Concept-level derivati
 is recorded in `THIRD_PARTY_NOTICES.md`.
 
 A note on the weather agent repo: no `LICENSE` file was present when checked. Only
-its architectural pattern was used — submit, poll, surface — which is not
+its architectural pattern was used (submit, poll, surface), which is not
 copyrightable expression. If a license is added later that constrains derivation,
 this note is the record of what was and was not taken.

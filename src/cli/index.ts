@@ -19,7 +19,7 @@ import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
 
-const USAGE = `flare-agent — owner console for the Flare Agent Runtime
+const USAGE = `flare-agent: owner console for the Flare Agent Runtime
 
 Usage:
   flare-agent <command> [options]

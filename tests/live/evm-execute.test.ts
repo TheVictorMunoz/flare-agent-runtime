@@ -1,5 +1,5 @@
 /**
- * Live EVM execution on Coston2 — the full path, for real.
+ * Live EVM execution on Coston2: the full path, for real.
  *
  * Opt in with `LIVE_COSTON2_EXECUTE_TESTS=true`. This signs and broadcasts real
  * transactions on Coston2. The coins are worthless testnet C2FLR, but the
