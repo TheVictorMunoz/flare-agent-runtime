@@ -16,6 +16,16 @@ before upgrading.
 
 ### Fixed
 
+- **ABIs are now checked against Flare's official periphery package.**
+  `tests/flare-periphery-conformance.test.ts` compares every function the
+  runtime calls on the contract registry, FTSOv2, AssetManager and
+  MasterAccountController with `@flarenetwork/flare-wagmi-periphery-package`
+  3.7.0 on Coston2 and Flare mainnet. The snapshot is made by
+  `scripts/sync-flare-periphery-abis.mjs` from the integrity-pinned tarball; the
+  package itself is not a dependency. The check found two defects, fixed here:
+  `assetMintingDecimals()` was declared as returning `uint8` where the interface
+  returns `uint256`, and `maxRedemptionFromAgent`, which the runtime never
+  called and the interface does not define, has been removed from the ABI.
 - **ProofRails receipts were dropped from hosted x402 payments.** The hosted
   service sends `receipt_id`, `receipt_url` and `verify_url` in
   `PAYMENT-RESPONSE`; the client read only camelCase, so no receipt was ever

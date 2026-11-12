@@ -213,25 +213,6 @@ export const ASSET_MANAGER_ABI = [
   {
     inputs: [
       {
-        internalType: 'address',
-        name: '_agentVault',
-        type: 'address',
-      },
-    ],
-    name: 'maxRedemptionFromAgent',
-    outputs: [
-      {
-        internalType: 'uint256',
-        name: '',
-        type: 'uint256',
-      },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [
-      {
         internalType: 'uint256',
         name: '_lots',
         type: 'uint256',
@@ -627,7 +608,7 @@ export const ASSET_MANAGER_ABI = [
     inputs: [],
     outputs: [
       {
-        type: 'uint8',
+        type: 'uint256',
         name: '_decimals',
       },
     ],

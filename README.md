@@ -74,7 +74,7 @@ third party.**
 
 | | |
 |---|---|
-| Automated tests | **637** tests, of which **197** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
+| Automated tests | **645** tests, of which **197** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte for byte, cumulative limit enforced against real spend |
 | Flare mainnet | 2026-11-03: a USD₮0 x402 payment settled through the ProofRails facilitator, its receipt anchored and the evidence bundle verified on all seven checks; a duplicate request refused with the payer balance unchanged. Signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain. An owner approval used once, then refused twice after a restart on the same SQLite file |
@@ -92,7 +92,7 @@ does not complete the protocol round trip.
 | Integration | Status | Verified live | Not done |
 |---|---|---|---|
 | FTSO v2 | Complete | Flare mainnet and Coston2 reads, feed age bounded | |
-| Contract registry | Complete | Mainnet and Coston2 resolution plus deployed bytecode | |
+| Contract registry | Complete | Mainnet and Coston2 resolution plus deployed bytecode. Every registry, FTSO, FAssets and Smart Accounts function the runtime calls matches the ABIs in Flare's `@flarenetwork/flare-wagmi-periphery-package` on both networks (`tests/flare-periphery-conformance.test.ts`) | |
 | EVM signing | Complete | Native, `WNat.deposit()` and ERC-20 transfers on Coston2 and Flare mainnet, confirmed on chain | |
 | XRPL payments | Complete | Signed testnet payments confirmed on ledger | Mainnet execution untested; `tests/live/xrpl-mainnet-execute.test.ts` waits on a funded account |
 | x402 / EIP-3009 | Complete | One real USD₮0 payment on Flare mainnet via the ProofRails facilitator; settlement faults injected over a real socket | Fault injection with real value on mainnet |

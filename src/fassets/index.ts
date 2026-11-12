@@ -197,7 +197,7 @@ export class FAssets {
         address: assetManager,
         abi: ASSET_MANAGER_ABI,
         functionName: 'assetMintingDecimals',
-      }) as Promise<number>,
+      }) as Promise<bigint>,
       this.client.readContract({
         address: assetManager,
         abi: ASSET_MANAGER_ABI,
