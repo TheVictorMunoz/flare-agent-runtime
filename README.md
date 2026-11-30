@@ -81,7 +81,7 @@ third party.**
 
 | | |
 |---|---|
-| Automated tests | **734** tests, of which **213** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
+| Automated tests | **735** tests, of which **213** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte for byte, cumulative limit enforced against real spend |
 | Flare mainnet | 2026-11-03: a USD₮0 x402 payment settled through the ProofRails facilitator, its receipt anchored and the evidence bundle verified on all seven checks; a duplicate request refused with the payer balance unchanged. Signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain. An owner approval used once, then refused twice after a restart on the same SQLite file |
@@ -196,7 +196,7 @@ elsewhere.
 ```yaml
 agent:
   name: demo-agent
-  expiresAt: "2026-12-31T23:59:59Z"
+  expiresAt: "2027-12-31T23:59:59Z"   # hard stop for every write; set your own
 
 networks: [coston2]
 

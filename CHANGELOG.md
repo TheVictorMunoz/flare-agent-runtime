@@ -76,6 +76,10 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ### Fixed
 
+- **The example policies expired on 2026-12-31.** `agent-policy.yaml` and the
+  README example would have denied every write a month after release, with no
+  obvious cause. Moved to 2027-12-31, and a test now fails when the shipped
+  policy is within 90 days of expiry.
 - **`flare-agent --version` printed the usage text and exited 1.** It now prints
   the installed version (`--json` gives `{"version": ...}`), and the MCP server
   reports the same version, both read from `package.json` instead of a

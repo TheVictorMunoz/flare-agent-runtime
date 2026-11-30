@@ -12,7 +12,7 @@
 agent:
   name: demo-agent
   # After this instant every write is denied. Keep grants short.
-  expiresAt: "2026-12-31T23:59:59Z"
+  expiresAt: "2027-12-31T23:59:59Z"
   description: Example grant for local development on Coston2.
 
 networks:

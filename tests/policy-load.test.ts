@@ -173,4 +173,12 @@ describe('the shipped agent-policy.yaml is valid', () => {
     expect(policy.agent.name).toBeTruthy();
     expect(policy.contracts.default).toBe('deny');
   });
+
+  it('does not expire within 90 days', () => {
+    // A copied example that has already expired denies every write with no
+    // obvious cause. This fails first, so the date is moved before users hit it.
+    const policy = loadPolicy('agent-policy.yaml');
+    const expiresAt = Date.parse(String(policy.agent.expiresAt));
+    expect(expiresAt - Date.now()).toBeGreaterThan(90 * 24 * 60 * 60 * 1000);
+  });
 });
