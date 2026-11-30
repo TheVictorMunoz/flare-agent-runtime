@@ -186,3 +186,13 @@ describe('flag parsing does not swallow the command', () => {
     expect(`${result.stdout}${result.stderr}`).toMatch(/nope\.yaml/);
   });
 });
+
+describe('--version', () => {
+  it('prints the version from package.json, also as JSON', async () => {
+    const { version } = (await import('../package.json', { with: { type: 'json' } })).default;
+    const plain = run(['--version']);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout.trim()).toBe(version);
+    expect(JSON.parse(run(['--version', '--json']).stdout)).toEqual({ version });
+  }, 60_000); // two cold CLI starts, which take several seconds each on Windows
+});

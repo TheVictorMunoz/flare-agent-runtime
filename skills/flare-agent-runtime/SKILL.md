@@ -13,6 +13,21 @@ attests, how FAssets collateral is structured, what a Smart Account is), use the
 **existing Flare AI Skills** (`ftso`, `fassets`, `wallet`, `swap`, and the rest).
 This skill is only about the **action layer**: how to make something happen safely.
 
+## Two servers, two jobs
+
+- The **Flare MCP server** (`https://mcp.flare.network`) reads Flare and builds
+  transactions. It never signs. Its `*_build_*` tools return an unsigned
+  `transaction`; `fassets_prepare_minting_payment` returns an XRPL `payment`.
+  Search its docs (`docs_search`) before describing a protocol flow from memory.
+- **This runtime** is the wallet. Pass a `transaction` to
+  `flare_evaluate_transaction` to see what it does and whether policy allows
+  it, then to `flare_execute_transaction`. Pass a `payment` to
+  `xrpl_evaluate_payment` / `xrpl_execute_payment`.
+
+Build with `from` set to the address `flare_status` reports, so the builder's
+simulation runs as this wallet. Pass the builder's object through unchanged:
+the runtime ignores display fields and re-derives everything from the bytes.
+
 ## The one rule that explains everything else
 
 There is no route from your output directly to a signer. Every value-moving
@@ -37,13 +52,12 @@ Reads are free and need no signature. Use them.
 | `flare_status` | Network, signer kinds, addresses |
 | `flare_get_balance` | Native FLR / C2FLR balance |
 | `flare_get_token_balance` | ERC-20 balance |
-| `flare_read_ftso` | Live price, e.g. `FLR/USD`, `XRP/USD` |
-| `flare_network_info` | Chain id, block, explorer |
-| `flare_resolve_contract` | Protocol address by registry name |
 | `policy_get_effective_limits` | What you are actually allowed to do |
 | `smart_account_lookup` | XRPL address → Flare personal account and balances |
-| `fassets_get_state` | FXRP lot size, agents, minting pause |
 | `audit_list` | What has already happened |
+
+Prices, protocol state, contract addresses, FAssets settings and everything else
+about the chain come from the Flare MCP server.
 
 **Check `policy_get_effective_limits` before planning anything that spends.** It
 is cheaper than proposing something that will be denied.
@@ -139,15 +153,20 @@ that qualification.
 Two modes, both policed:
 
 - **prepare-only**: `smart_account_prepare_instruction` and
-  `fassets_prepare_mint` / `fassets_prepare_redeem` build the exact transaction
-  and evaluate it, then hand it back unsigned. This works with no XRPL signer at
-  all. Use it when a human or an external wallet will sign.
-- **signed**: `smart_account_execute_instruction` and `flare_execute_action`
-  run the same path and then sign, when a signer is configured.
+  `xrpl_evaluate_payment` build the exact XRPL transaction and evaluate it, then
+  hand it back unsigned. This works with no XRPL signer at all. Use it when a
+  human or an external wallet will sign.
+- **signed**: `smart_account_execute_instruction`, `xrpl_execute_payment` and
+  `flare_execute_transaction` run the same path and then sign, when a signer is
+  configured.
 
-Minting FXRP is a multi-step, cross-chain workflow: reserve collateral on Flare,
-pay XRP on XRPL with the payment reference in the memo, then execute the minting
-with an FDC proof. The runtime persists this as a workflow with per-step state.
+Minting FXRP: ask the Flare MCP server's `fassets_prepare_minting_payment` for a
+`payment` with `recipient` = your Flare address, then `xrpl_execute_payment`. One
+XRP payment to the Core Vault; an executor finalizes it on Flare. The runtime
+decodes the memo and refuses a mint to anyone but this wallet or an
+owner-listed recipient. Redeeming: `fassets_build_redeem` then
+`flare_execute_transaction`; the payout address must be this wallet's XRPL
+account or one the owner allowed.
 
 **If a workflow is in `needs_reconciliation`, do not restart it.** Use
 `workflow_get`, report which step is unresolved, and ask the owner. An XRP

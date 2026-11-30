@@ -18,7 +18,8 @@ import { decodeFunctionData, parseAbi, toFunctionSelector, type Abi } from 'viem
 import { UnsupportedActionError } from '../core/errors.js';
 import { isFlareNetworkName, networkConfig, networkForChainId } from '../flare/chains.js';
 import { ASSET_MANAGER_ABI } from '../fassets/abi.js';
-import { ERC4626_ABI, tryDecodeCalldata } from './normalize.js';
+import { ASSET_MANAGER_BUILDER_ABI } from '../flare/protocol-abi.js';
+import { ERC4626_ABI, beneficiariesOf, tryDecodeCalldata } from './normalize.js';
 import type { AgentAction, EvmAction } from './types.js';
 
 function refuse(message: string, details: Record<string, string> = {}): never {
@@ -78,6 +79,14 @@ function assertContractCall(action: Extract<AgentAction, { type: 'contract_call'
   if (JSON.stringify(decoded.args) !== JSON.stringify(action.args)) {
     refuse('stated arguments do not match the calldata');
   }
+  // A receiver named in the calldata is what policy checks, so it must come from
+  // the bytes. Dropping it would let a claim to a stranger pass as a claim with
+  // no receiver at all.
+  const expected = beneficiariesOf(decoded.signature, decoded.args);
+  const stated = action.beneficiaries;
+  if (JSON.stringify((expected ?? []).map(lower)) !== JSON.stringify((stated ?? []).map(lower))) {
+    refuse('stated beneficiaries do not match the calldata', { signature: action.signature });
+  }
 }
 
 function assertVault(
@@ -115,13 +124,16 @@ function assertFAsset(
 ): void {
   assertCalldataShape(action);
   const expected = {
-    fasset_reserve_collateral: 'reserveCollateral',
-    fasset_execute_minting: 'executeMinting',
-    fasset_redeem: 'redeem',
+    fasset_reserve_collateral: ['reserveCollateral'],
+    fasset_execute_minting: ['executeMinting'],
+    fasset_redeem: ['redeem', 'redeemAmount'],
   }[action.type];
   let decoded: { functionName: string; args: readonly unknown[] };
   try {
-    decoded = decodeFunctionData({ abi: ASSET_MANAGER_ABI, data: action.data }) as typeof decoded;
+    decoded = decodeFunctionData({
+      abi: [...ASSET_MANAGER_ABI, ...ASSET_MANAGER_BUILDER_ABI] as Abi,
+      data: action.data,
+    }) as typeof decoded;
   } catch {
     // Calldata that is not an AssetManager call is not refused here: existing
     // accounting fixtures use placeholder calldata, and the selector is still
@@ -129,17 +141,35 @@ function assertFAsset(
     // residual in docs/battle/T8.md.
     return;
   }
-  if (decoded.functionName !== expected || !action.signature.startsWith(`${expected}(`)) {
-    refuse(`calldata calls ${decoded.functionName}, not ${expected}`);
+  if (
+    !expected.includes(decoded.functionName) ||
+    !action.signature.startsWith(`${decoded.functionName}(`)
+  ) {
+    refuse(`calldata calls ${decoded.functionName}, not ${expected.join(' or ')}`);
   }
-  const lots =
-    action.type === 'fasset_reserve_collateral'
-      ? decoded.args[1]
-      : action.type === 'fasset_redeem'
-        ? decoded.args[0]
-        : undefined;
-  if (lots !== undefined && String(lots) !== action.lots) {
-    refuse('stated lots do not match the calldata');
+  if (decoded.functionName === 'redeemAmount') {
+    // Amount-based redemption: the calldata carries UBA, which is what policy
+    // accounts, so the stated amount must be exactly that.
+    if (String(decoded.args[0]) !== action.amount) {
+      refuse('stated amount does not match the calldata');
+    }
+  } else {
+    const lots =
+      action.type === 'fasset_reserve_collateral'
+        ? decoded.args[1]
+        : action.type === 'fasset_redeem'
+          ? decoded.args[0]
+          : undefined;
+    if (lots !== undefined && String(lots) !== action.lots) {
+      refuse('stated lots do not match the calldata');
+    }
+  }
+  if (
+    action.type === 'fasset_redeem' &&
+    String(decoded.args[1]) !== action.redeemerUnderlyingAddress
+  ) {
+    // Policy checks the XRPL address the redemption pays out to (T-redeem).
+    refuse('stated redeemer address does not match the calldata');
   }
 }
 

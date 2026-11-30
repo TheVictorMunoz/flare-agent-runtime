@@ -9,6 +9,7 @@
  * The engine never signs, never broadcasts and never mutates policy.
  */
 
+import { toFunctionSelector } from 'viem';
 import { actionHash } from '../actions/hash.js';
 import { movesValue, riskClassOf, type AgentAction } from '../actions/types.js';
 import type { Clock } from '../core/clock.js';
@@ -16,6 +17,7 @@ import type { Hex, PolicyDecision, RiskClass } from '../core/types.js';
 import type { SpendLimitWindow } from '../persistence/types.js';
 import { usdToMicros } from '../persistence/accounting.js';
 import { networkConfig } from '../flare/chains.js';
+import { decodeDirectMintingMemo } from '../fassets/direct-minting.js';
 import { assetKeyFor, type PriceResolver } from './price.js';
 import type { Policy } from './schema.js';
 
@@ -29,6 +31,24 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * spending rule applied (T2-01). These must go through `token_transfer` and
  * `token_approve`, which value the token itself.
  */
+/**
+ * FAssets AssetManager entry points that burn or reserve FXRP.
+ *
+ * Same reasoning as ERC20_VALUE_SELECTORS: as a raw `contract_call` a
+ * redemption would burn FXRP with no FXRP accounting and no check of the XRPL
+ * address it pays out to. `runtime.actionFromTransaction()` turns the ones it
+ * understands into FAssets actions; the rest are refused.
+ */
+const FASSET_VALUE_SELECTORS: ReadonlyMap<string, string> = new Map(
+  [
+    'redeem(uint256,string,address)',
+    'redeemAmount(uint256,string,address)',
+    'redeemWithTag(uint256,string,address,uint256)',
+    'redeemFromCoreVault(uint256,string)',
+    'reserveCollateral(address,uint256,uint256,address)',
+  ].map((signature) => [toFunctionSelector(signature).toLowerCase(), signature]),
+);
+
 const ERC20_VALUE_SELECTORS: ReadonlyMap<string, string> = new Map([
   ['0xa9059cbb', 'transfer(address,uint256)'],
   ['0x095ea7b3', 'approve(address,uint256)'],
@@ -52,6 +72,16 @@ export interface EvaluationContext {
   simulation?: SimulationSummary;
   /** Caller explicitly asked to execute despite a failed simulation. */
   overrideSimulationFailure?: boolean;
+  /**
+   * The agent's own EVM address. A receiver named inside calldata or a minting
+   * memo passes when it is this address or on `recipients.allow`. Supplied by
+   * the runtime from its signer, never by the agent.
+   */
+  selfEvmAddress?: string;
+  /** The agent's own XRPL account, the default payout address for a redemption. */
+  selfXrplAccount?: string;
+  /** The FAssets Core Vault XRPL address, read from the AssetManager. */
+  directMintingPaymentAddress?: string;
 }
 
 export interface Evaluation {
@@ -264,6 +294,7 @@ export class PolicyEngine {
     this.checkSimulation(action, context, reasons);
     this.checkX402(action, reasons);
     this.checkXrpl(action, context, reasons);
+    this.checkProtocolReceivers(action, context, reasons);
     this.checkFcc(action, reasons);
 
     const usdAmount = await this.resolvePrice(action, value);
@@ -449,6 +480,12 @@ export class PolicyEngine {
               `contract_call carries ERC-20 ${erc20} calldata; send it as token_transfer or token_approve so asset, recipient and spending limits apply`,
             );
           }
+          const fasset = FASSET_VALUE_SELECTORS.get(lower(action.selector));
+          if (fasset) {
+            reasons.push(
+              `contract_call carries FAssets ${fasset} calldata; send it as an FAssets action (actionFromTransaction does this for redeem, redeemAmount and reserveCollateral) so FXRP and the payout address are checked`,
+            );
+          }
         }
         break;
       case 'vault_deposit':
@@ -499,8 +536,11 @@ export class PolicyEngine {
 
     if (this.policy.contracts.default === 'allow') return;
 
+    // A `registry` rule only matches once the runtime has resolved it to an
+    // address (see resolveRegistryRules); unresolved, it matches nothing.
     const rule = this.policy.contracts.allow.find(
-      (entry) => entry.address.toLowerCase() === contract.toLowerCase(),
+      (entry) =>
+        entry.address !== undefined && entry.address.toLowerCase() === contract.toLowerCase(),
     );
     if (!rule) {
       reasons.push(`contract ${contract} is not in contracts.allow and contracts.default is deny`);
@@ -709,6 +749,92 @@ export class PolicyEngine {
     }
   }
 
+  /**
+   * Receivers that a protocol call names indirectly.
+   *
+   * A plain transfer shows its recipient as a field the owner's recipient rules
+   * read. Three Flare flows hide the receiver instead: an argument inside
+   * calldata (`RewardManager.claim`'s `_recipient`, `WNat.depositTo`), the
+   * recipient inside a direct-minting memo, and the XRPL address a redemption
+   * pays out to. An agent following a builder's output may never surface them,
+   * so they get a stricter rule than `recipients.default`: the receiver must be
+   * the agent's own wallet or an address the owner listed. Each receiver is
+   * re-derived from the signed bytes here, so a summary cannot understate it.
+   */
+  private checkProtocolReceivers(
+    action: AgentAction,
+    context: EvaluationContext,
+    reasons: string[],
+  ): void {
+    const evmReceivers: string[] = [];
+
+    if (action.type === 'contract_call' && action.beneficiaries) {
+      evmReceivers.push(...action.beneficiaries);
+    }
+
+    if (action.type === 'xrpl_payment') {
+      for (const memo of action.memos ?? []) {
+        let minting: ReturnType<typeof decodeDirectMintingMemo>;
+        try {
+          minting = decodeDirectMintingMemo(memo.data);
+        } catch (error) {
+          reasons.push(error instanceof Error ? error.message : String(error));
+          continue;
+        }
+        if (!minting) continue;
+        evmReceivers.push(minting.recipient);
+        const declared = action.directMinting?.recipient;
+        if (declared !== undefined && declared.toLowerCase() !== minting.recipient.toLowerCase()) {
+          reasons.push(
+            `direct-minting summary names ${declared} but the memo mints to ${minting.recipient}`,
+          );
+        }
+        const coreVault = context.directMintingPaymentAddress;
+        if (!coreVault) {
+          reasons.push(
+            'payment carries a direct-minting memo but the Core Vault address could not be read; refusing rather than guessing',
+          );
+        } else if (action.destination !== coreVault) {
+          reasons.push(
+            `payment carries a direct-minting memo but goes to ${action.destination}, not the Core Vault ${coreVault}`,
+          );
+        }
+      }
+      if (action.directMinting && !(action.memos ?? []).some((m) => isDirectMintingMemo(m.data))) {
+        reasons.push('direct-minting summary is present but no memo carries a minting reference');
+      }
+    }
+
+    const self = context.selfEvmAddress?.toLowerCase();
+    const { allow, block } = this.policy.recipients;
+    for (const receiver of evmReceivers) {
+      if (matchesList(receiver, block)) {
+        reasons.push(`receiver ${receiver} is on the blocked recipients list`);
+        continue;
+      }
+      if (receiver.toLowerCase() === self) continue;
+      if (matchesList(receiver, allow)) continue;
+      reasons.push(
+        `value would go to ${receiver}, which is neither this agent's wallet nor on recipients.allow`,
+      );
+    }
+
+    if (action.type === 'fasset_redeem' && action.redeemerUnderlyingAddress !== undefined) {
+      const payout = action.redeemerUnderlyingAddress;
+      const rules = this.policy.xrpl;
+      if (matchesList(payout, rules.blockedDestinations)) {
+        reasons.push(`redemption payout address ${payout} is blocked`);
+      } else if (
+        payout !== context.selfXrplAccount &&
+        !matchesList(payout, rules.allowedDestinations)
+      ) {
+        reasons.push(
+          `redemption pays out to ${payout}, which is neither this agent's XRPL account nor in xrpl.allowedDestinations`,
+        );
+      }
+    }
+  }
+
   private checkFcc(action: AgentAction, reasons: string[]): void {
     if (action.type !== 'fcc_invoke') return;
     const rules = this.policy.fcc;
@@ -912,5 +1038,13 @@ export class PolicyEngine {
       });
     }
     return windows;
+  }
+}
+
+function isDirectMintingMemo(data: string): boolean {
+  try {
+    return decodeDirectMintingMemo(data) !== undefined;
+  } catch {
+    return false;
   }
 }

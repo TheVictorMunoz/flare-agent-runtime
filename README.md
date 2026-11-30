@@ -8,6 +8,12 @@ a wallet gate that only accepts an authorization grant the wallet minted
 itself, after policy evaluation, any required approval and an atomic spend
 reservation. There is no supported path to a signer that skips that gate.
 
+It is built to sit next to the [Flare MCP server](https://mcp.flare.network),
+which reads Flare and builds transactions but never signs them. The agent plans
+with the Flare MCP server, then hands each unsigned transaction to this runtime,
+which works out what it really does and signs it only if the owner's policy
+allows it. See [Use with the Flare MCP server](#use-with-the-flare-mcp-server).
+
 ## Install
 
 ```bash
@@ -57,6 +63,7 @@ limits only last as long as the process.
 - [Configure policy](#configure-policy)
 - [Configure a signer](#configure-a-signer)
 - [Connect an MCP client](#connect-an-mcp-client)
+- [Use with the Flare MCP server](#use-with-the-flare-mcp-server)
 - [Execute a Coston2 action](#execute-a-coston2-action)
 - [Use x402](#use-x402)
 - [Enable ProofRails](#enable-proofrails)
@@ -74,7 +81,7 @@ third party.**
 
 | | |
 |---|---|
-| Automated tests | **645** tests, of which **197** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
+| Automated tests | **734** tests, of which **213** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte for byte, cumulative limit enforced against real spend |
 | Flare mainnet | 2026-11-03: a USD₮0 x402 payment settled through the ProofRails facilitator, its receipt anchored and the evidence bundle verified on all seven checks; a duplicate request refused with the payer balance unchanged. Signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain. An owner approval used once, then refused twice after a restart on the same SQLite file |
@@ -91,6 +98,7 @@ does not complete the protocol round trip.
 
 | Integration | Status | Verified live | Not done |
 |---|---|---|---|
+| Flare MCP server | Complete for EVM builders | 2026-11-26 on Coston2 with the live `mcp.flare.network`: `wnat_build_wrap` and `wnat_build_unwrap` output signed and confirmed (balance read back), a built reward claim to another address and an unlisted `undelegateAll` refused unsigned, an FDC attestation request signed and confirmed, a Core Vault XRP payment signed on the XRPL testnet and proven by FDC (`tests/live/flare-mcp-coston2.test.ts`) | That mint is not yet executed: Coston2 FAssets is under an emergency pause, extended to 2026-12-01 11:41 UTC, and the runtime refuses to send XRP to the Core Vault while it lasts |
 | FTSO v2 | Complete | Flare mainnet and Coston2 reads, feed age bounded | |
 | Contract registry | Complete | Mainnet and Coston2 resolution plus deployed bytecode. Every registry, FTSO, FAssets and Smart Accounts function the runtime calls matches the ABIs in Flare's `@flarenetwork/flare-wagmi-periphery-package` on both networks (`tests/flare-periphery-conformance.test.ts`) | |
 | EVM signing | Complete | Native, `WNat.deposit()` and ERC-20 transfers on Coston2 and Flare mainnet, confirmed on chain | |
@@ -98,7 +106,7 @@ does not complete the protocol round trip.
 | x402 / EIP-3009 | Complete | One real USD₮0 payment on Flare mainnet via the ProofRails facilitator; settlement faults injected over a real socket | Fault injection with real value on mainnet |
 | Smart Accounts | Complete for `0xFF` | An `0xFF` user operation built by this runtime executed on Coston2 through FAssets direct minting. Memo bytes match `@flarenetwork/smart-accounts-encoder` | `0xFE` needs an executor to deliver the operation bytes; none has run against this runtime |
 | FAssets | Mint complete | One lot of FXRP minted end to end on Coston2 and the XRPL testnet: reservation, XRPL payment, FXRP received | Redemption not executed; payment-window expiry not observed |
-| FDC | Registry only | FDC contracts resolve on Coston2 | No attestation request or proof generation. A normal FAssets mint does not need it; only self-executing a mint via `prepareExecuteMinting` does |
+| FDC | Signs requests built by the Flare MCP server | An `XRPPayment` attestation request built by `fdc_build_attestation_request` signed and confirmed on Coston2, and its proof fetched (Flare MCP row) | No FDC builder of its own: requests and proofs come from the Flare MCP server. A normal FAssets mint does not need FDC; only self-executing a mint does |
 | ProofRails | Complete for hosted x402 | Flare mainnet receipt polled to `anchored`; bundle hash, manifest, Ed25519 signature and `EvidenceAnchored` event verified | `record-tip` for payments made outside x402 |
 | FCC / TEE | Paused | | Not supported. See [`docs/fcc.md`](docs/fcc.md) |
 
@@ -203,7 +211,7 @@ spending:
 contracts:
   default: deny
   allow:
-    - address: "0xC67DCE33D7A8efA5FfEB961899C73fe01bCe9273"  # WNat on Coston2
+    - registry: WNat      # resolved through FlareContractRegistry at startup
       methods:
         - deposit()       # withdraw(uint256) is not listed, so it is denied
 
@@ -227,6 +235,13 @@ server pass off a worthless token as a dollar.
 
 To keep oracles out of the path entirely, use only `perAsset` unit limits and
 leave the USD fields unset.
+
+A contract outside the registry is listed by `address:` instead. A `registry` rule names a Flare protocol contract the way the chain does
+(`WNat`, `RewardManager`, `FdcHub`, `AssetManagerFXRP`, …), so one policy works
+on Coston2 and mainnet. A list resolves to the first name present, and
+`MintingTagManager` resolves through the FXRP AssetManager. A name that does
+not resolve stops the runtime at startup rather than leaving a rule that
+silently matches nothing.
 
 `expiresAt` is a hard stop: after it every write is denied.
 
@@ -293,8 +308,10 @@ Inside a clone, run `npm run build` and point at `./bin/flare-agent-mcp.mjs`.
 `node` is used instead of `npx` because an `npx` command in an MCP config needs a
 `cmd /c` wrapper on Windows.
 
-The server exposes 32 tools: reads, prepare/simulate/evaluate/execute, x402,
-ProofRails, Smart Accounts, FAssets, tools and workflows. It does **not**
+The server exposes 29 tools: wallet status and balances, prepare/simulate/
+evaluate/execute, signing for transactions the Flare MCP server builds, x402,
+ProofRails, Smart Accounts, tools and workflows. Protocol reads and transaction
+building are left to the Flare MCP server (next section). It does **not**
 expose policy changes, `approval_approve` or `approval_reject`, any key or
 signer handle, or a sign-arbitrary-bytes tool. Approval is an owner action,
 done through the CLI, out of the agent's reach.
@@ -303,6 +320,86 @@ The package ships a companion skill in `skills/flare-agent-runtime/`. Copy it
 into your client's skills directory (for Claude Code, `.claude/skills/`). It
 covers the error model, reconciliation rules and boundaries, and points to
 Flare AI Skills for protocol knowledge.
+
+## Use with the Flare MCP server
+
+The [Flare MCP server](https://mcp.flare.network) is the read side: docs
+search, chain and contract reads, FTSO, FDC, FAssets, Smart Accounts,
+delegation, rewards and governance, with transaction builders for each flow.
+It is deliberately read-only. Every `*_build_*` tool returns an unsigned
+`transaction` and a simulation, and tells the caller to sign it in their own
+wallet. For an autonomous agent there is no human wallet in the loop. This
+runtime is that wallet.
+
+Run both servers side by side:
+
+```json
+{
+  "mcpServers": {
+    "flare": { "type": "http", "url": "https://mcp.flare.network" },
+    "flare-agent-runtime": {
+      "command": "node",
+      "args": ["./node_modules/flare-agent-runtime/bin/flare-agent-mcp.mjs"],
+      "env": {
+        "FLARE_AGENT_NETWORK": "coston2",
+        "FLARE_AGENT_POLICY": "./agent-policy.yaml"
+      }
+    }
+  }
+}
+```
+
+The agent plans with `flare` and signs with `flare-agent-runtime`:
+
+```
+flare.wnat_build_wrap { amount: "1", from: <wallet>, network: "coston2" }
+  -> { transaction: { chainId, to, data, value }, simulation, ... }
+flare-agent-runtime.flare_evaluate_transaction { transaction }
+  -> target WNat, deposit(), ALLOW
+flare-agent-runtime.flare_execute_transaction { transaction }
+  -> signed, sent, confirmed
+```
+
+Minting FXRP is one XRP payment through the Core Vault:
+
+```
+flare.fassets_prepare_minting_payment { recipient: <wallet>, netAmount: "10" }
+  -> { payment: { destination, amountDrops, memoData }, ... }
+flare-agent-runtime.xrpl_execute_payment { payment }
+```
+
+Nothing in the builder's output is trusted. The runtime:
+
+- refuses a transaction built for another chain;
+- attributes the bytes to what they do: ERC-20 calldata becomes a token
+  transfer or approval, an AssetManager redemption becomes an FAssets action
+  with FXRP accounted and its XRPL payout address checked, and anything else
+  is a contract call decoded against Flare's protocol ABIs and allowed only by
+  `contracts.allow`;
+- requires any receiver hidden in calldata or a minting memo (a reward claim's
+  `_recipient`, `depositTo`, the FXRP recipient of a mint) to be this wallet or
+  an address the owner listed, and requires a minting memo to go to the Core
+  Vault address read from chain;
+- simulates as this wallet, reserves limits, and signs only on ALLOW.
+
+A policy for this pairing names protocol contracts by registry name, so it
+works on Coston2 and mainnet unchanged:
+
+```yaml
+contracts:
+  default: deny
+  allow:
+    - registry: WNat
+      methods: [deposit(), withdraw(uint256), "batchDelegate(address[],uint256[])", undelegateAll()]
+    - registry: RewardManager
+      methods: ["claim(address,address,uint24,bool,(bytes32[],(uint24,bytes20,uint120,uint8))[])"]
+    - registry: FdcHub
+      methods: [requestAttestation(bytes)]
+xrpl:
+  allowedNetworks: [testnet]
+  maxAmountXrp: "25"
+```
+
 
 ## Execute a Coston2 action
 
@@ -474,13 +571,25 @@ const prepared = await runtime.prepareXrplPayment(instruction);
 
 With an XRPL signer configured, the same path signs and submits.
 
-FAssets:
+FAssets. Minting through the Core Vault is the standard path: one XRP payment
+whose memo names the Flare recipient, no collateral reservation:
 
 ```ts
-const settings = await runtime.fassets.getSettings();
-const reserve = await runtime.fassets.prepareReserveCollateral({ lots: 1n });
+const mint = await runtime.fassets.prepareDirectMintingPayment({
+  account: 'r…',              // pays the XRP
+  amountDrops: '10200000',    // gross; minting and executor fees come out of it
+  recipient: '0x…',           // receives the FXRP; policy requires this wallet or recipients.allow
+});
+await runtime.execute(mint);
+
 const redeem = await runtime.fassets.prepareRedeem({ lots: 1n, redeemerUnderlyingAddress: 'r…' });
+// The legacy reservation path is still available:
+const reserve = await runtime.fassets.prepareReserveCollateral({ lots: 1n });
 ```
+
+To plan from a net FXRP amount, take the `payment` from the Flare MCP server's
+`fassets_prepare_minting_payment`, which quotes the live fees, and pass it to
+`runtime.actionFromXrplPayment()`.
 
 Cross-chain minting runs as a persisted workflow, so a crash cannot repeat the
 XRP payment:

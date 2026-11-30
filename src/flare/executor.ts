@@ -103,6 +103,8 @@ export class FlareExecutor {
       return { ok: false, ...described };
     }
 
+    // Never throws; see FlareClient.waitPastOwnWrite for why this comes first.
+    await this.client.waitPastOwnWrite(prepared.from);
     let gasEstimate: bigint;
     try {
       gasEstimate = await this.client.publicClient.estimateGas({

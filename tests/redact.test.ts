@@ -17,6 +17,8 @@ import { describe, expect, it } from 'vitest';
 import { REDACTED, redact, redactString } from '../src/core/redact.js';
 import { collectStrings } from './helpers.js';
 
+// Synthetic and shaped like a live API key. Assembled at runtime so secret
+// scanners (GitHub push protection) do not flag this file as a leak.
 const SECRET = ['sk', 'live', '51H8xQ2KZvR7bNmP9wTyU3aFgHjKlZxCvBnMqWeRt'].join('_');
 
 describe('FLARE-RT-004: credentials in URLs are redacted', () => {

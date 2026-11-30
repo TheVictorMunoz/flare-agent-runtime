@@ -201,6 +201,7 @@ describe('simulation gating', () => {
         logs: [],
       })),
       explorerTxUrl: (hash: string) => `https://coston2-explorer.flare.network/tx/${hash}`,
+      waitPastOwnWrite: vi.fn(async () => {}),
     } as unknown as FlareClient;
   }
 

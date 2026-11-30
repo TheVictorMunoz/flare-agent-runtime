@@ -10,7 +10,8 @@
  * The MCP server exposes the first and never the second.
  */
 
-import { normalizeAction, type ActionInput } from './actions/normalize.js';
+import { ERC20_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
+import { parseUnsignedTransaction, parseXrplPaymentPlan } from './actions/prepared.js';
 import { actionHash } from './actions/hash.js';
 import { isEvmAction, movesValue, type AgentAction, type EvmAction } from './actions/types.js';
 import { AuditLog } from './core/audit.js';
@@ -23,10 +24,22 @@ import {
 import { createLogger, silentLogger, type Logger } from './core/logger.js';
 import type { Address, Hex, JsonObject } from './core/types.js';
 import { FAssets } from './fassets/index.js';
+import { ASSET_MANAGER_ABI } from './fassets/abi.js';
+import { decodeDirectMintingMemo } from './fassets/direct-minting.js';
+import { ASSET_MANAGER_BUILDER_ABI } from './flare/protocol-abi.js';
 import { FccAdapter, createFccTool, type FccAdapterOptions } from './fcc/adapter.js';
-import { createPublicClient, http, parseAbi } from 'viem';
+import {
+  createPublicClient,
+  decodeFunctionData,
+  getAddress,
+  http,
+  parseAbi,
+  toFunctionSignature,
+  type Abi,
+} from 'viem';
 import {
   FLARE_NETWORKS,
+  chainIdFor,
   isFlareNetworkName,
   networkConfig,
   type FlareNetworkName,
@@ -43,6 +56,7 @@ import {
   type SimulationSummary,
 } from './policy/engine.js';
 import { loadPolicy, type PolicySource } from './policy/load.js';
+import { resolveRegistryRules } from './policy/registry-rules.js';
 import {
   ChainedPriceResolver,
   DEFAULT_STABLECOIN_PRICES,
@@ -356,6 +370,7 @@ export class FlareAgentRuntime {
       ...context,
       ...(simulation ? { simulation } : {}),
       ...(await this.smartAccountContext(action)),
+      ...(await this.receiverContext(action)),
     });
   }
 
@@ -391,6 +406,8 @@ export class FlareAgentRuntime {
       ...(simulation ? { simulation } : {}),
       ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+      // Last, so a caller-supplied option cannot name itself as "self".
+      ...(await this.receiverContext(action)),
     });
 
     try {
@@ -462,6 +479,7 @@ export class FlareAgentRuntime {
       ...(await this.smartAccountContext(action)),
       ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+      ...(await this.receiverContext(action)),
     });
 
     try {
@@ -531,7 +549,10 @@ export class FlareAgentRuntime {
   }> {
     const client = this.xrplClient();
     const prepared = await client.preparePayment(action);
-    const evaluation = await this.wallet.evaluate(action, await this.smartAccountContext(action));
+    const evaluation = await this.wallet.evaluate(action, {
+      ...(await this.smartAccountContext(action)),
+      ...(await this.receiverContext(action)),
+    });
     return {
       evaluation,
       transaction: prepared.transaction as unknown as Record<string, unknown>,
@@ -539,6 +560,259 @@ export class FlareAgentRuntime {
       actionHash: actionHash(action),
       autofilled: prepared.autofilled,
       autofillError: prepared.autofillError,
+    };
+  }
+
+  /**
+   * Turn an unsigned EVM transaction into a normalized action.
+   *
+   * Built for the Flare MCP server, whose `*_build_*` tools return
+   * `{ transaction: { chainId, to, data, value } }` and leave signing to the
+   * caller. Pass that object, or the whole tool result. Nothing in it is
+   * trusted: the chain id must be this runtime's, and the bytes are attributed
+   * to what they do so the matching policy applies:
+   *
+   * - empty calldata is a native transfer to `to`;
+   * - ERC-20 `transfer` / `approve` become token actions, so asset, recipient
+   *   and spending limits apply (FXRP transfers from `fassets_build_transfer`);
+   * - `reserveCollateral`, `redeem` and `redeemAmount` on the FXRP AssetManager
+   *   become FAssets actions, so FXRP is accounted and the redemption payout
+   *   address is checked;
+   * - anything else is a contract call, decoded against Flare protocol ABIs
+   *   and allowed only by `contracts.allow`.
+   *
+   * `target` names the contract when FlareContractRegistry knows it, for display
+   * and audit. Policy never relies on it.
+   */
+  async actionFromTransaction(
+    input: unknown,
+    options: { taskId?: string; idempotencyKey?: string } = {},
+  ): Promise<{ action: AgentAction; target: string | null }> {
+    const tx = parseUnsignedTransaction(input);
+    const chainId = Number(tx.chainId);
+    const ownChainId = chainIdFor(this.network);
+    if (chainId !== ownChainId) {
+      throw new UnsupportedActionError(
+        `transaction was built for chain ${chainId}, but this runtime signs on ${this.network} (chain ${ownChainId}); rebuild it with network=${this.network}`,
+        { chainId: String(chainId), network: this.network },
+      );
+    }
+    const to = getAddress(tx.to);
+    const data = (tx.data ?? '0x') as Hex;
+    const value = tx.value ?? '0';
+    const base = {
+      network: this.network,
+      ...(options.taskId ? { taskId: options.taskId } : {}),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    };
+    const target = await this.describeTarget(to);
+
+    if (data === '0x') {
+      return {
+        action: this.prepare({ type: 'native_transfer', ...base, recipient: to, amount: value }),
+        target,
+      };
+    }
+
+    const selector = data.slice(0, 10).toLowerCase();
+    if (selector === ERC20_TRANSFER || selector === ERC20_APPROVE) {
+      const tagManager = await this.fassets.mintingTagManagerAddress().catch(() => undefined);
+      if (tagManager && tagManager.toLowerCase() === to.toLowerCase()) {
+        throw new UnsupportedActionError(
+          'Transferring a minting tag is not supported: MintingTagManager.transfer has the same selector as an ERC-20 transfer, so policy could not tell what moves',
+        );
+      }
+      if (value !== '0') {
+        throw new UnsupportedActionError(
+          'an ERC-20 transfer or approve must not attach native value',
+        );
+      }
+      let decoded: { functionName: string; args: readonly unknown[] };
+      try {
+        decoded = decodeFunctionData({ abi: ERC20_ABI, data }) as typeof decoded;
+      } catch {
+        throw new UnsupportedActionError(
+          'calldata has an ERC-20 selector but does not decode as one',
+        );
+      }
+      const [who, amount] = decoded.args as [string, bigint];
+      return {
+        action: this.prepare(
+          decoded.functionName === 'transfer'
+            ? { type: 'token_transfer', ...base, token: to, recipient: who, amount }
+            : { type: 'token_approve', ...base, token: to, spender: who, amount },
+        ),
+        target,
+      };
+    }
+
+    const assetManager = await this.fassets.assetManagerAddress().catch(() => undefined);
+    if (assetManager && assetManager.toLowerCase() === to.toLowerCase()) {
+      const fassetAction = await this.fassetActionFromCalldata(data, value, base);
+      if (fassetAction) return { action: fassetAction, target };
+    }
+
+    return {
+      action: this.prepare({ type: 'contract_call', ...base, contract: to, data, value }),
+      target,
+    };
+  }
+
+  /**
+   * Turn an XRP payment plan into a normalized action.
+   *
+   * Accepts the `payment` from the Flare MCP server's
+   * `fassets_prepare_minting_payment` (Core Vault minting) or any
+   * `{ destination, amountDrops, memoData?, destinationTag? }`. A direct-minting
+   * memo is decoded so policy can check who receives the FXRP. Any other memo
+   * to the Core Vault is refused here: Smart Account instructions go through the
+   * Smart Account tools, which check what the instruction calls.
+   */
+  async actionFromXrplPayment(
+    input: unknown,
+    options: { account?: string; taskId?: string; idempotencyKey?: string } = {},
+  ): Promise<Extract<AgentAction, { type: 'xrpl_payment' }>> {
+    const plan = parseXrplPaymentPlan(input);
+    const account = options.account ?? (await this.wallet.xrplAddress());
+    if (!account) {
+      throw new SignerUnavailableError(
+        'No XRPL signer is configured. Pass `account` to evaluate a payment without one.',
+      );
+    }
+    const memo = plan.memoData ? plan.memoData.replace(/^0x/i, '').toUpperCase() : undefined;
+    const directMinting = memo ? decodeDirectMintingMemo(memo) : undefined;
+    if (directMinting) {
+      // XRP sent to the Core Vault while FAssets is paused cannot be minted
+      // until the pause lifts, so refuse before anything is signed.
+      await this.fassets.assertMintingOpen();
+    }
+    if (memo && !directMinting) {
+      const coreVault = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
+      if (coreVault && plan.destination === coreVault) {
+        throw new UnsupportedActionError(
+          'This memo to the Core Vault is not a direct-minting reference. Smart Account instructions go through smart_account_prepare_instruction / smart_account_execute_instruction, which check what the instruction calls.',
+        );
+      }
+    }
+    return {
+      type: 'xrpl_payment',
+      domain: 'xrpl',
+      xrplNetwork: this.xrplOptions.network,
+      account,
+      destination: plan.destination,
+      amountDrops: plan.amountDrops,
+      ...(plan.destinationTag !== undefined ? { destinationTag: plan.destinationTag } : {}),
+      ...(memo ? { memos: [{ data: memo }] } : {}),
+      ...(directMinting ? { directMinting } : {}),
+      ...(options.taskId ? { taskId: options.taskId } : {}),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    };
+  }
+
+  /** FAssets action for value-moving AssetManager calldata, or undefined. */
+  private async fassetActionFromCalldata(
+    data: Hex,
+    value: string,
+    base: { network: FlareNetworkName; taskId?: string; idempotencyKey?: string },
+  ): Promise<AgentAction | undefined> {
+    const abi = [...ASSET_MANAGER_ABI, ...ASSET_MANAGER_BUILDER_ABI] as Abi;
+    let decoded: { functionName: string; args: readonly unknown[] };
+    try {
+      decoded = decodeFunctionData({ abi, data }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    if (!['reserveCollateral', 'redeem', 'redeemAmount'].includes(decoded.functionName)) {
+      return undefined;
+    }
+    const fragment = abi.find(
+      (item) => item.type === 'function' && item.name === decoded.functionName,
+    );
+    if (!fragment || fragment.type !== 'function') return undefined;
+    const settings = await this.fassets.getSettings();
+    const lotSize = BigInt(settings.lotSizeUBA);
+    const common = {
+      domain: 'evm' as const,
+      network: base.network,
+      chainId: chainIdFor(base.network),
+      assetManager: settings.assetManager,
+      fAsset: settings.fAsset,
+      signature: toFunctionSignature(fragment),
+      selector: data.slice(0, 10) as Hex,
+      data,
+      value,
+      ...(base.taskId ? { taskId: base.taskId } : {}),
+      ...(base.idempotencyKey ? { idempotencyKey: base.idempotencyKey } : {}),
+    };
+    if (decoded.functionName === 'reserveCollateral') {
+      const [agentVault, lots] = decoded.args as [Address, bigint];
+      return {
+        type: 'fasset_reserve_collateral',
+        ...common,
+        lots: lots.toString(),
+        amount: (lots * lotSize).toString(),
+        agentVault,
+      };
+    }
+    if (decoded.functionName === 'redeem') {
+      const [lots, redeemer] = decoded.args as [bigint, string];
+      return {
+        type: 'fasset_redeem',
+        ...common,
+        lots: lots.toString(),
+        amount: (lots * lotSize).toString(),
+        redeemerUnderlyingAddress: redeemer,
+      };
+    }
+    const [amountUBA, redeemer] = decoded.args as [bigint, string];
+    return {
+      type: 'fasset_redeem',
+      ...common,
+      lots: (amountUBA / lotSize).toString(),
+      amount: amountUBA.toString(),
+      redeemerUnderlyingAddress: redeemer,
+    };
+  }
+
+  /** Registry name of a contract, for display. Best effort, never authority. */
+  private async describeTarget(address: Address): Promise<string | null> {
+    try {
+      const lowered = address.toLowerCase();
+      const all = await this.flare.registry.all();
+      const index = all.addresses.findIndex((entry) => entry.toLowerCase() === lowered);
+      if (index >= 0) return all.names[index] ?? null;
+      const settings = await this.fassets.getSettings();
+      if (settings.fAsset.toLowerCase() === lowered) return 'FAsset token';
+      const tagManager = await this.fassets.mintingTagManagerAddress().catch(() => undefined);
+      if (tagManager?.toLowerCase() === lowered) return 'MintingTagManager';
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Who "self" is, for receivers named inside calldata or memos, and where the
+   * Core Vault is. Read from the signers and the chain, never from the caller.
+   */
+  private async receiverContext(action: AgentAction): Promise<EvaluationContext> {
+    const needsEvm =
+      (action.type === 'contract_call' && action.beneficiaries !== undefined) ||
+      action.type === 'xrpl_payment';
+    const needsXrpl = action.type === 'fasset_redeem';
+    const needsCoreVault = action.type === 'xrpl_payment' && (action.memos ?? []).length > 0;
+    if (!needsEvm && !needsXrpl && !needsCoreVault) return {};
+    const [selfEvmAddress, selfXrplAccount, directMintingPaymentAddress] = await Promise.all([
+      needsEvm ? this.wallet.evmAddress().catch(() => undefined) : undefined,
+      needsXrpl ? this.wallet.xrplAddress().catch(() => undefined) : undefined,
+      needsCoreVault
+        ? this.fassets.directMintingPaymentAddress().catch(() => undefined)
+        : undefined,
+    ]);
+    return {
+      ...(selfEvmAddress ? { selfEvmAddress } : {}),
+      ...(selfXrplAccount ? { selfXrplAccount } : {}),
+      ...(directMintingPaymentAddress ? { directMintingPaymentAddress } : {}),
     };
   }
 
@@ -842,7 +1116,15 @@ export async function createFlareAgentRuntime(
       new NullPriceResolver(),
     ]);
 
-  const engine = new PolicyEngine(policy, priceResolver, clock);
+  const fassets = new FAssets(flare.publicClient, flare.registry, network);
+  // `contracts.allow` rules that name a registry contract become addresses on
+  // this network, once, before anything is evaluated.
+  const effectivePolicy = await resolveRegistryRules(policy, {
+    registry: flare.registry,
+    mintingTagManager: () => fassets.mintingTagManagerAddress(),
+  });
+
+  const engine = new PolicyEngine(effectivePolicy, priceResolver, clock);
   const audit = new AuditLog(store, clock, logger);
   const approvalManager = new ApprovalManager(store, clock, policy.approval.expiryMinutes);
 
@@ -949,7 +1231,6 @@ export async function createFlareAgentRuntime(
       })
     : undefined;
 
-  const fassets = new FAssets(flare.publicClient, flare.registry, network);
   const runtime = new FlareAgentRuntime({
     network,
     flare,
@@ -957,7 +1238,7 @@ export async function createFlareAgentRuntime(
     wallet,
     policyEngine: engine,
     approvalManager,
-    policy,
+    policy: effectivePolicy,
     store,
     audit,
     tools: new ToolRegistry(),
@@ -990,3 +1271,6 @@ export async function createFlareAgentRuntime(
 }
 
 export type { AuthorizationGrant };
+
+const ERC20_TRANSFER = '0xa9059cbb';
+const ERC20_APPROVE = '0x095ea7b3';

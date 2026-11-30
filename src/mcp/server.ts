@@ -13,6 +13,12 @@
  *
  * An agent can therefore propose, inspect, simulate and execute within its
  * authority, and can see when it is blocked, but cannot widen that authority.
+ *
+ * Reads and transaction building belong to the Flare MCP server
+ * (https://mcp.flare.network), which is read-only and returns unsigned
+ * transactions. This server is the wallet for that output: the
+ * `*_transaction` and `*_payment` tools take it unchanged, work out what it
+ * does, and sign only what the owner's policy allows.
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -24,6 +30,15 @@ import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
 import type { FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
+import { VERSION } from '../version.js';
+
+/** Sent to the client at initialize, so an agent knows how the two servers split the work. */
+export const SERVER_INSTRUCTIONS = [
+  'This server holds the agent wallet and enforces the owner policy. It never builds protocol transactions itself.',
+  'Use the Flare MCP server (https://mcp.flare.network) to read Flare and to build transactions: its *_build_* tools return an unsigned `transaction`, and fassets_prepare_minting_payment returns an XRPL `payment`.',
+  'Pass that `transaction` to flare_evaluate_transaction to see what it does and whether policy allows it, then flare_execute_transaction to sign and send it. Pass a `payment` to xrpl_evaluate_payment / xrpl_execute_payment.',
+  'Build with from = the address flare_status reports, so the builder simulates as this wallet. A DENY lists its reasons; REQUIRE_APPROVAL means the owner must approve through the CLI, then retry with approvalId.',
+].join('\n');
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -79,10 +94,13 @@ export interface McpServerOptions {
 
 export function createMcpServer(options: McpServerOptions): McpServer {
   const { runtime } = options;
-  const server = new McpServer({
-    name: options.name ?? 'flare-agent-runtime',
-    version: options.version ?? '0.1.0',
-  });
+  const server = new McpServer(
+    {
+      name: options.name ?? 'flare-agent-runtime',
+      version: options.version ?? VERSION,
+    },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
 
   // ---------------------------------------------------------------- reads ---
 
@@ -127,39 +145,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         if (!target) throw new Error('No address supplied and no EVM signer is configured');
         return runtime.flare.getTokenBalance(token as Address, target);
       }),
-  );
-
-  server.registerTool(
-    'flare_read_ftso',
-    {
-      title: 'Read an FTSO feed',
-      description:
-        'Current FTSOv2 value for a feed such as FLR/USD or XRP/USD. Free, no signature.',
-      inputSchema: { feed: z.string().min(3).describe('e.g. FLR/USD') },
-    },
-    async ({ feed }) => guard(() => runtime.flare.ftso.getFeed(feed)),
-  );
-
-  server.registerTool(
-    'flare_network_info',
-    {
-      title: 'Network information',
-      description: 'Chain id, RPC, explorer and current block for the configured network.',
-      inputSchema: {},
-    },
-    async () => guard(() => runtime.flare.networkInfo()),
-  );
-
-  server.registerTool(
-    'flare_resolve_contract',
-    {
-      title: 'Resolve a Flare protocol contract',
-      description:
-        'Look up a protocol contract address through FlareContractRegistry, e.g. FtsoV2, AssetManagerFXRP, MasterAccountController.',
-      inputSchema: { name: z.string().min(2) },
-    },
-    async ({ name }) =>
-      guard(async () => ({ name, address: await runtime.flare.registry.address(name) })),
   );
 
   server.registerTool(
@@ -284,6 +269,136 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     },
     async ({ transactionHash, timeoutMs }) =>
       guard(() => runtime.waitForReceipt(transactionHash as Hex, timeoutMs ? { timeoutMs } : {})),
+  );
+
+  // ---------------------------------------- transactions built by Flare MCP ---
+
+  const unsignedTransactionInput = z
+    .object({
+      chainId: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
+      to: addressSchema,
+      data: z.string().optional(),
+      value: amountSchema.optional(),
+    })
+    .loose()
+    .describe(
+      'The `transaction` object a Flare MCP *_build_* tool returned, passed through unchanged',
+    );
+
+  const xrplPaymentInput = z
+    .object({
+      destination: z.string().min(25),
+      amountDrops: amountSchema,
+      memoData: z.string().optional(),
+      destinationTag: z.number().int().min(0).optional(),
+    })
+    .loose()
+    .describe(
+      'The `payment` object from Flare MCP fassets_prepare_minting_payment, or any XRP payment plan',
+    );
+
+  server.registerTool(
+    'flare_evaluate_transaction',
+    {
+      title: 'Evaluate an unsigned transaction',
+      description:
+        'Take the `transaction` a Flare MCP server (https://mcp.flare.network) *_build_* tool returned, work out what it does (target contract, function, arguments, who receives value) and return ALLOW, DENY or REQUIRE_APPROVAL with reasons. Simulates as this wallet. Never signs.',
+      inputSchema: { transaction: unsignedTransactionInput, taskId: z.string().optional() },
+    },
+    async ({ transaction, taskId }) =>
+      guard(async () => {
+        const { action, target } = await runtime.actionFromTransaction(
+          transaction,
+          taskId ? { taskId } : {},
+        );
+        return { target, action, evaluation: await runtime.evaluate(action) };
+      }),
+  );
+
+  server.registerTool(
+    'flare_execute_transaction',
+    {
+      title: 'Sign and send an unsigned transaction',
+      description:
+        'Sign and send the `transaction` a Flare MCP *_build_* tool returned, only if the owner policy allows exactly what it does: decode, simulate, evaluate, reserve limits, sign, broadcast and wait. Returns a structured error with recommendedNextAction on DENY or when an owner approval is required.',
+      inputSchema: {
+        transaction: unsignedTransactionInput,
+        taskId: z.string().optional(),
+        idempotencyKey: z
+          .string()
+          .optional()
+          .describe('Reuse across retries so the same intent cannot pay twice'),
+        approvalId: z
+          .string()
+          .optional()
+          .describe('Redeem an owner approval for this exact action'),
+        waitForReceipt: z.boolean().optional(),
+      },
+    },
+    async ({ transaction, taskId, idempotencyKey, approvalId, waitForReceipt }) =>
+      guard(async () => {
+        const { action, target } = await runtime.actionFromTransaction(transaction, {
+          ...(taskId ? { taskId } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
+        const result = await runtime.execute(action, {
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(approvalId ? { approvalId } : {}),
+          ...(waitForReceipt !== undefined ? { waitForReceipt } : {}),
+        });
+        return { target, ...result };
+      }),
+  );
+
+  server.registerTool(
+    'xrpl_evaluate_payment',
+    {
+      title: 'Evaluate an XRP payment plan',
+      description:
+        'Take a `payment` plan, such as the one Flare MCP fassets_prepare_minting_payment returns for minting FXRP through the Core Vault, decode its memo (who receives the minted FXRP) and evaluate it against policy. Returns the unsigned XRPL transaction too. Never signs.',
+      inputSchema: {
+        payment: xrplPaymentInput,
+        account: z
+          .string()
+          .optional()
+          .describe('Paying XRPL account; defaults to the configured XRPL signer'),
+        taskId: z.string().optional(),
+      },
+    },
+    async ({ payment, account, taskId }) =>
+      guard(async () => {
+        const action = await runtime.actionFromXrplPayment(payment, {
+          ...(account ? { account } : {}),
+          ...(taskId ? { taskId } : {}),
+        });
+        return { action, ...(await runtime.prepareXrplPayment(action)) };
+      }),
+  );
+
+  server.registerTool(
+    'xrpl_execute_payment',
+    {
+      title: 'Sign and submit an XRP payment plan',
+      description:
+        'Sign and submit a `payment` plan with the XRPL signer, only if the owner policy allows it. A direct-minting memo must mint to this wallet or an owner-listed recipient, and the payment must go to the Core Vault. Fails cleanly with SIGNER_UNAVAILABLE when no XRPL signer is configured.',
+      inputSchema: {
+        payment: xrplPaymentInput,
+        taskId: z.string().optional(),
+        idempotencyKey: z.string().optional(),
+        approvalId: z.string().optional(),
+      },
+    },
+    async ({ payment, taskId, idempotencyKey, approvalId }) =>
+      guard(async () => {
+        const action = await runtime.actionFromXrplPayment(payment, {
+          ...(taskId ? { taskId } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
+        return runtime.execute(action, {
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(approvalId ? { approvalId } : {}),
+        });
+      }),
   );
 
   // ------------------------------------------------------------- approvals ---
@@ -539,88 +654,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }),
   );
 
-  // ---------------------------------------------------------------- fassets ---
-
-  server.registerTool(
-    'fassets_get_state',
-    {
-      title: 'FAssets state',
-      description:
-        'FXRP AssetManager settings, lot size, minting pause state and the currently available agents.',
-      inputSchema: {},
-    },
-    async () =>
-      guard(async () => ({
-        settings: await runtime.fassets.getSettings(),
-        agents: await runtime.fassets.availableAgents(0n, 10n),
-        directMintingPaymentAddress: await runtime.fassets.directMintingPaymentAddress(),
-      })),
-  );
-
-  server.registerTool(
-    'fassets_prepare_mint',
-    {
-      title: 'Prepare an FXRP collateral reservation',
-      description:
-        'Select an agent and build the reserveCollateral action, including the native reservation fee. Evaluates it against policy without executing.',
-      inputSchema: {
-        lots: z.string().regex(/^\d+$/),
-        agentVault: addressSchema.optional(),
-      },
-    },
-    async ({ lots, agentVault }) =>
-      guard(async () => {
-        const action = await runtime.fassets.prepareReserveCollateral({
-          lots: BigInt(lots),
-          ...(agentVault ? { agentVault: agentVault as Address } : {}),
-        });
-        return { action, evaluation: await runtime.evaluate(action) };
-      }),
-  );
-
-  server.registerTool(
-    'fassets_prepare_minting_payment',
-    {
-      title: 'Prepare the XRPL payment that completes a mint',
-      description:
-        'Step 2 of minting. Read a live collateral reservation and build the XRPL payment that pays it: the agent XRPL address, the lot value plus the agent minting fee, and the payment reference as a memo. The agent executor submits the FDC proof afterwards, so no FDC round trip is needed here. Refuses a reservation that is no longer active. Evaluates against policy without executing.',
-      inputSchema: {
-        collateralReservationId: z.string().regex(/^\d+$/),
-        account: z.string().min(25),
-        xrplNetwork: z.enum(['mainnet', 'testnet', 'devnet']).optional(),
-      },
-    },
-    async ({ collateralReservationId, account, xrplNetwork }) =>
-      guard(async () => {
-        const action = await runtime.fassets.prepareMintingPayment({
-          collateralReservationId: BigInt(collateralReservationId),
-          account,
-          ...(xrplNetwork ? { xrplNetwork } : {}),
-        });
-        return { action, evaluation: await runtime.evaluate(action) };
-      }),
-  );
-
-  server.registerTool(
-    'fassets_prepare_redeem',
-    {
-      title: 'Prepare an FXRP redemption',
-      description:
-        'Build the redeem action for a number of lots to an XRPL address, and evaluate it against policy without executing.',
-      inputSchema: {
-        lots: z.string().regex(/^\d+$/),
-        redeemerUnderlyingAddress: z.string().min(25),
-      },
-    },
-    async ({ lots, redeemerUnderlyingAddress }) =>
-      guard(async () => {
-        const action = await runtime.fassets.prepareRedeem({
-          lots: BigInt(lots),
-          redeemerUnderlyingAddress,
-        });
-        return { action, evaluation: await runtime.evaluate(action) };
-      }),
-  );
+  // FAssets reads and planning (fassets_get_state, fassets_prepare_mint,
+  // fassets_prepare_minting_payment, fassets_prepare_redeem) were removed on
+  // 2026-11-26. The Flare MCP server plans every FAssets flow, including Core
+  // Vault minting, and its output is signed here through flare_execute_transaction
+  // and xrpl_execute_payment. The library API (`runtime.fassets`) is unchanged.
 
   // FCC tools (fcc_get_extension_info, fcc_invoke, fcc_wait_for_result) were
   // removed on 2026-09-29 when FCC was paused. The adapter still exists under

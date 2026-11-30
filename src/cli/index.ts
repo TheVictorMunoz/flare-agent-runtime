@@ -18,6 +18,7 @@ import { isFlareNetworkName, type FlareNetworkName } from '../flare/chains.js';
 import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
+import { VERSION } from '../version.js';
 
 const USAGE = `flare-agent: owner console for the Flare Agent Runtime
 
@@ -29,6 +30,7 @@ Global options:
   --network <name>       flare | coston2 | songbird | coston (default: coston2)
   --store <path>         SQLite path (default: .flare-agent/runtime.db)
   --json                 Machine-readable output only
+  --version              Print the installed version
 
 Commands:
   status                              Network, signers, addresses, store
@@ -91,7 +93,7 @@ interface ParsedArgs {
  * stdout. `--json` is documented as a global option, so putting it first is the
  * natural thing to do and it silently did the wrong thing.
  */
-const BOOLEAN_FLAGS = new Set(['json', 'help']);
+const BOOLEAN_FLAGS = new Set(['json', 'help', 'version']);
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const command: string[] = [];
@@ -272,6 +274,17 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const { command, flags } = parseArgs(argv);
   const json = flags['json'] === true;
   const [head, ...rest] = command;
+
+  if (head === 'version' || flags['version']) {
+    process.stdout.write(
+      json
+        ? `${JSON.stringify({ version: VERSION })}
+`
+        : `${VERSION}
+`,
+    );
+    return 0;
+  }
 
   if (!head || head === 'help' || flags['help']) {
     process.stdout.write(USAGE);

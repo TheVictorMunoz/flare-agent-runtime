@@ -81,7 +81,17 @@ const assetLimitSchema = z
 
 const contractRuleSchema = z
   .object({
-    address,
+    /** A fixed contract address. Give this or `registry`, not both. */
+    address: address.optional(),
+    /**
+     * A Flare protocol contract by its FlareContractRegistry name, e.g. `WNat`,
+     * `RewardManager`, `FdcHub`, `AssetManagerFXRP`, resolved on chain when the
+     * runtime starts, so a policy works on Coston2 and mainnet unchanged. A list
+     * resolves to the first name present on the network. `MintingTagManager` is
+     * resolved through the FXRP AssetManager, since the registry does not list
+     * it.
+     */
+    registry: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
     /**
      * Canonical signatures, e.g. `deposit(uint256,address)`. An entry of `"*"`
      * allows every method on the contract, which should be rare.
@@ -89,7 +99,10 @@ const contractRuleSchema = z
     methods: z.array(z.string().min(1)).min(1),
     description: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine((rule) => (rule.address === undefined) !== (rule.registry === undefined), {
+    message: 'a contracts.allow rule needs exactly one of `address` or `registry`',
+  });
 
 const rateLimitSchema = z
   .object({

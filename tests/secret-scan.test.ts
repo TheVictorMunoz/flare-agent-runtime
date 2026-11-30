@@ -451,9 +451,6 @@ describe('secret scan (T7)', () => {
         flare_status: [{}],
         flare_get_balance: [{}, { address: BOB }],
         flare_get_token_balance: [{ token: TOKEN }],
-        flare_read_ftso: [{ feed: 'FLR/USD' }],
-        flare_network_info: [{}],
-        flare_resolve_contract: [{ name: 'FlareContractRegistry' }],
         policy_get_effective_limits: [{}],
         audit_list: [{ limit: 200 }],
         flare_prepare_action: [{ type: 'native_transfer', recipient: BOB, amount: '1' }],
@@ -463,6 +460,33 @@ describe('secret scan (T7)', () => {
           { type: 'native_transfer', recipient: BOB, amount: '1', idempotencyKey: 'mcp-1' },
           { type: 'token_approve', token: TOKEN, spender: BOB, amount: '5' },
           { type: 'contract_call', contract: TOKEN, data: '0xdeadbeef', value: '0' },
+        ],
+        // Shapes exactly as the Flare MCP server's builders return them.
+        flare_evaluate_transaction: [
+          { transaction: { chainId: 114, to: BOB, data: '0x', value: '1' } },
+          { transaction: { chainId: 114, to: TOKEN, data: '0xd0e30db0', value: '1' } },
+          { transaction: { chainId: 14, to: BOB, data: '0x', value: '1' } },
+        ],
+        flare_execute_transaction: [
+          {
+            transaction: { chainId: 114, to: BOB, data: '0x', value: '1', valueFormatted: 'x' },
+            idempotencyKey: 'mcp-tx-1',
+          },
+        ],
+        xrpl_evaluate_payment: [
+          {
+            payment: {
+              destination: 'rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p',
+              amountDrops: '10200000',
+              memoData: '0x464250526641001800000000000000000000000000000000000000000000dead',
+            },
+          },
+        ],
+        xrpl_execute_payment: [
+          {
+            payment: { destination: 'rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p', amountDrops: '10' },
+            idempotencyKey: 'xrpl-pay-1',
+          },
         ],
         flare_wait_for_receipt: [{ transactionHash: `0x${'cd'.repeat(32)}`, timeoutMs: 1000 }],
         approval_list: [{}],
@@ -486,10 +510,6 @@ describe('secret scan (T7)', () => {
         smart_account_execute_instruction: [
           { ...smartAccount, executorFeeUBA: '1', idempotencyKey: 'sa-1' },
         ],
-        fassets_get_state: [{}],
-        fassets_prepare_mint: [{ lots: '1' }],
-        fassets_prepare_minting_payment: [{ collateralReservationId: '1', account: xrplAddress }],
-        fassets_prepare_redeem: [{ lots: '1', redeemerUnderlyingAddress: xrplAddress }],
         tools_list: [{}],
         tools_call: [{ name: 'no_such_tool', input: {} }],
         workflow_list: [{}],

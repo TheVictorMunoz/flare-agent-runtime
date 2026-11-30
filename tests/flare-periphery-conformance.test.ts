@@ -17,6 +17,15 @@ import { ASSET_MANAGER_ABI } from '../src/fassets/abi.js';
 import { FTSO_V2_ABI } from '../src/flare/ftso.js';
 import { REGISTRY_ABI } from '../src/flare/registry.js';
 import { MASTER_ACCOUNT_CONTROLLER_ABI } from '../src/smart-accounts/abi.js';
+import {
+  ASSET_MANAGER_BUILDER_ABI,
+  FAST_UPDATE_INCENTIVE_MANAGER_ABI,
+  FDC_HUB_ABI,
+  MINTING_TAG_MANAGER_ABI,
+  REWARD_MANAGER_ABI,
+  VP_TOKEN_ABI,
+  WNAT_ABI,
+} from '../src/flare/protocol-abi.js';
 
 interface Snapshot {
   package: string;
@@ -52,6 +61,26 @@ const OURS: readonly { label: string; upstream: string; abi: Abi }[] = [
   },
   { label: 'REGISTRY_ABI', upstream: 'IFlareContractRegistry', abi: REGISTRY_ABI as Abi },
   { label: 'FTSO_V2_ABI', upstream: 'FtsoV2Interface', abi: FTSO_V2_ABI as Abi },
+  // Targets of the Flare MCP server's transaction builders.
+  { label: 'WNAT_ABI', upstream: 'IWNat', abi: WNAT_ABI as Abi },
+  { label: 'VP_TOKEN_ABI', upstream: 'IVPToken', abi: VP_TOKEN_ABI as Abi },
+  { label: 'REWARD_MANAGER_ABI', upstream: 'IRewardManager', abi: REWARD_MANAGER_ABI as Abi },
+  { label: 'FDC_HUB_ABI', upstream: 'IFdcHub', abi: FDC_HUB_ABI as Abi },
+  {
+    label: 'FAST_UPDATE_INCENTIVE_MANAGER_ABI',
+    upstream: 'IFastUpdateIncentiveManager',
+    abi: FAST_UPDATE_INCENTIVE_MANAGER_ABI as Abi,
+  },
+  {
+    label: 'MINTING_TAG_MANAGER_ABI',
+    upstream: 'IMintingTagManager',
+    abi: MINTING_TAG_MANAGER_ABI as Abi,
+  },
+  {
+    label: 'ASSET_MANAGER_BUILDER_ABI',
+    upstream: 'IAssetManager',
+    abi: ASSET_MANAGER_BUILDER_ABI as Abi,
+  },
 ];
 
 describe(`ABI conformance with ${snapshot.package}@${snapshot.version}`, () => {

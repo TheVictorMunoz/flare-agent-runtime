@@ -24,9 +24,9 @@ import { runInNewContext } from 'node:vm';
 import { gunzipSync } from 'node:zlib';
 
 const PACKAGE = '@flarenetwork/flare-wagmi-periphery-package';
-const VERSION = '3.7.0';
+const VERSION = '3.9.0';
 const INTEGRITY =
-  'sha512-7x8CWMume+1egepdDjen7ocIooA21zK/L+G3Upxo00NnU45Al7mvZGJTElpdpalrjHwqOaisCCg8fvtiBOfDNA==';
+  'sha512-iAXOI7DP3872WNSb4a8JjMpd1BgqqBdMuqHLKKhAbi9Obo6zhhZjrQWfeepr8P/pJGt6saShgxKxGMXVqtlaiA==';
 const NETWORKS = ['coston2', 'flare'];
 /** Upstream module name -> exported ABI constant. */
 const CONTRACTS = {
@@ -34,6 +34,13 @@ const CONTRACTS = {
   IMasterAccountController: 'iMasterAccountControllerAbi',
   IFlareContractRegistry: 'iFlareContractRegistryAbi',
   FtsoV2Interface: 'ftsoV2InterfaceAbi',
+  // Targets of the Flare MCP server's transaction builders (src/flare/protocol-abi.ts).
+  IWNat: 'iwNatAbi',
+  IVPToken: 'ivpTokenAbi',
+  IRewardManager: 'iRewardManagerAbi',
+  IFdcHub: 'iFdcHubAbi',
+  IFastUpdateIncentiveManager: 'iFastUpdateIncentiveManagerAbi',
+  IMintingTagManager: 'iMintingTagManagerAbi',
 };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');

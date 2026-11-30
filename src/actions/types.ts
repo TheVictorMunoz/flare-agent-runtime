@@ -93,6 +93,14 @@ export interface ContractCallAction extends EvmActionBase {
    * Policy fails closed on these unless the owner explicitly opted in.
    */
   readonly undecodable?: boolean;
+  /**
+   * EVM addresses the call names as the receiver of value, derived from the
+   * decoded calldata of known Flare protocol functions (for example the
+   * `_recipient` of `RewardManager.claim` or `WNat.depositTo`). Never taken from
+   * the caller: the normalizer computes it and `assertActionConsistent`
+   * re-derives it from the signed bytes.
+   */
+  readonly beneficiaries?: readonly Address[];
 }
 
 /** ERC-4626 style vault movement. Kept distinct so policy can allow a deposit
@@ -161,6 +169,19 @@ export interface XrplPaymentAction extends ActionBase {
   readonly memos?: readonly { type?: string; data: string; format?: string }[];
   /** Set when this payment is one leg of a Smart Account instruction. */
   readonly smartAccountInstruction?: SmartAccountInstructionSummary;
+  /**
+   * Set when the memo is an FAssets direct-minting reference: an XRP payment to
+   * the Core Vault that mints FXRP on Flare to `recipient`. Derived from the
+   * memo bytes, never from the caller.
+   */
+  readonly directMinting?: DirectMintingSummary;
+}
+
+export interface DirectMintingSummary {
+  /** Flare address that receives the minted FXRP. */
+  readonly recipient: Address;
+  /** Only this executor may finalize the mint, when the 48-byte memo names one. */
+  readonly executor?: Address;
 }
 
 export interface SmartAccountInstructionSummary {

@@ -25,6 +25,7 @@ import type {
   TokenTransferAction,
 } from './types.js';
 import { chainIdFor, type FlareNetworkName } from '../flare/chains.js';
+import { BENEFICIARY_ARGUMENTS, FLARE_PROTOCOL_ABI } from '../flare/protocol-abi.js';
 
 export const ERC20_ABI = parseAbi([
   'function name() view returns (string)',
@@ -169,8 +170,33 @@ export function normalizeTokenApprove(input: TokenApproveInput): TokenApproveAct
   };
 }
 
-/** ABI fragments the runtime always attempts when decoding unknown calldata. */
-const WELL_KNOWN_ABI: Abi = [...ERC20_ABI, ...ERC4626_ABI] as Abi;
+/**
+ * ABI fragments the runtime always attempts when decoding unknown calldata:
+ * ERC-20, ERC-4626 and the Flare protocol functions behind the Flare MCP
+ * server's transaction builders. Decoding only attributes bytes to a function;
+ * whether that function may be called on that contract is policy's decision.
+ */
+const WELL_KNOWN_ABI: Abi = [...ERC20_ABI, ...ERC4626_ABI, ...FLARE_PROTOCOL_ABI] as Abi;
+
+/**
+ * Receivers of value named in the decoded arguments of a known protocol
+ * function, or undefined when the function names none.
+ */
+export function beneficiariesOf(
+  signature: string,
+  args: readonly string[],
+): readonly Address[] | undefined {
+  const index = BENEFICIARY_ARGUMENTS.get(signature);
+  if (index === undefined) return undefined;
+  const value = args[index];
+  if (value === undefined || !/^0x[0-9a-fA-F]{40}$/.test(value)) {
+    throw new UnsupportedActionError(
+      `could not read the receiver argument of ${signature} from the calldata`,
+      { signature },
+    );
+  }
+  return [value as Address];
+}
 
 interface DecodedCall {
   functionName: string;
@@ -197,8 +223,14 @@ export function tryDecodeCalldata(data: Hex, abi?: Abi): DecodedCall | null {
   for (const candidate of candidates) {
     try {
       const decoded = decodeFunctionData({ abi: candidate, data });
+      // Match on the selector, not the name: overloads share a name, so a name
+      // lookup reported WNat `deposit()` as ERC-4626 `deposit(uint256,address)`.
+      const selector = data.slice(0, 10).toLowerCase();
       const fragment = candidate.find(
-        (entry) => entry.type === 'function' && entry.name === decoded.functionName,
+        (entry) =>
+          entry.type === 'function' &&
+          entry.name === decoded.functionName &&
+          toFunctionSelector(entry).toLowerCase() === selector,
       );
       if (!fragment || fragment.type !== 'function') continue;
       return {
@@ -253,6 +285,7 @@ export function normalizeContractCall(input: ContractCallInput): ContractCallAct
 
   const selector = data.slice(0, 10) as Hex;
   const decoded = tryDecodeCalldata(data, abi);
+  const beneficiaries = decoded ? beneficiariesOf(decoded.signature, decoded.args) : undefined;
 
   return {
     type: 'contract_call',
@@ -265,6 +298,7 @@ export function normalizeContractCall(input: ContractCallInput): ContractCallAct
     value: requireDecimalString(input.value ?? '0', 'value'),
     args: decoded?.args ?? [],
     ...(decoded ? {} : { undecodable: true }),
+    ...(beneficiaries ? { beneficiaries } : {}),
   };
 }
 

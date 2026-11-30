@@ -6,7 +6,10 @@
  * must make, and prepare a redemption. Each step is a normalized action that
  * goes through the same policy engine as anything else.
  *
- * The three minting steps a minter performs are all here:
+ * The standard way to mint is `prepareDirectMintingPayment`: one XRP payment
+ * to the Core Vault whose memo names the recipient (see ./direct-minting.ts).
+ *
+ * The legacy reservation path is kept. Its three minting steps are all here:
  * `prepareReserveCollateral` (reserve on Flare), `prepareMintingPayment`
  * (pay the agent on XRPL), and then nothing, because the agent's executor
  * submits the FDC proof and calls `executeMinting` itself.
@@ -34,6 +37,8 @@ import type { Address, Hex } from '../core/types.js';
 import { chainIdFor, type FlareNetworkName } from '../flare/chains.js';
 import type { ContractRegistry } from '../flare/registry.js';
 import { ASSET_MANAGER_ABI } from './abi.js';
+import { ASSET_MANAGER_BUILDER_ABI } from '../flare/protocol-abi.js';
+import { encodeDirectMintingMemo } from './direct-minting.js';
 
 export { ASSET_MANAGER_ABI };
 
@@ -345,6 +350,109 @@ export class FAssets {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Refuse to start a Core Vault (direct) mint while the AssetManager cannot
+   * complete it.
+   *
+   * In the FAssets contracts (DirectMintingFacet), `executeDirectMinting` is
+   * guarded by `notEmergencyPaused`, so any emergency pause level makes it
+   * revert with `EmergencyPauseActive()`. `mintingPaused()` does not reflect
+   * that pause, and it does not stop direct minting at all: it only guards the
+   * legacy collateral-reservation path (`prepareReserveCollateral` checks it).
+   * Observed on Coston2 on 2026-11-26: emergency pause FULL, `mintingPaused()`
+   * false, and XRP paid to the Core Vault sat there unminted. This check runs
+   * before any XRP leaves, the only point where the caller can still wait.
+   */
+  async assertMintingOpen(): Promise<void> {
+    const assetManager = await this.assetManagerAddress();
+    const [paused, until] = await Promise.all([
+      this.client.readContract({
+        address: assetManager,
+        abi: ASSET_MANAGER_BUILDER_ABI,
+        functionName: 'emergencyPaused',
+      }) as Promise<boolean>,
+      this.client.readContract({
+        address: assetManager,
+        abi: ASSET_MANAGER_BUILDER_ABI,
+        functionName: 'emergencyPausedUntil',
+      }) as Promise<bigint>,
+    ]);
+    if (paused) {
+      const when = new Date(Number(until) * 1000).toISOString();
+      throw new UnsupportedActionError(
+        `FAssets is under an emergency pause until ${when}; a mint started now could not be executed until it lifts, so no XRP is sent`,
+        { emergencyPausedUntil: when },
+      );
+    }
+  }
+
+  /** The MintingTagManager behind XRPL destination-tag minting. */
+  async mintingTagManagerAddress(): Promise<Address> {
+    const assetManager = await this.assetManagerAddress();
+    return (await this.client.readContract({
+      address: assetManager,
+      abi: ASSET_MANAGER_BUILDER_ABI,
+      functionName: 'getMintingTagManager',
+    })) as Address;
+  }
+
+  /**
+   * Mint FXRP through the Core Vault: the standard path.
+   *
+   * One XRP payment to the Core Vault address with a memo naming the Flare
+   * recipient; an executor finalizes it on Flare. Unlike the reservation path
+   * there is no agent to choose, no reservation fee and no payment deadline.
+   *
+   * `amountDrops` is the gross amount sent, fees included. Minting and executor
+   * fees are deducted from it on Flare, so the recipient receives less. To plan
+   * from a net amount, use the Flare MCP server's
+   * `fassets_prepare_minting_payment`, which quotes the live fees, and pass its
+   * `payment` to `runtime.actionFromXrplPayment()`.
+   */
+  async prepareDirectMintingPayment(options: {
+    /** The minter's own XRPL account, which funds the payment. */
+    account: string;
+    /** Gross drops to send, fees included. */
+    amountDrops: string | bigint;
+    /** Flare address that receives the FXRP. */
+    recipient: Address;
+    /** Restrict finalization to this executor (48-byte memo). */
+    executor?: Address;
+    xrplNetwork?: 'mainnet' | 'testnet' | 'devnet';
+    taskId?: string;
+    idempotencyKey?: string;
+  }): Promise<XrplPaymentAction> {
+    await this.assertMintingOpen();
+    const coreVault = await this.directMintingPaymentAddress();
+    if (!coreVault) {
+      throw new NotFoundError('This FAssets deployment has no Core Vault direct-minting address');
+    }
+    const amountDrops =
+      typeof options.amountDrops === 'bigint'
+        ? options.amountDrops.toString()
+        : options.amountDrops;
+    if (!/^[1-9]\d*$/.test(amountDrops)) {
+      throw new UnsupportedActionError('amountDrops must be a positive integer', {
+        field: 'amountDrops',
+      });
+    }
+    return {
+      type: 'xrpl_payment',
+      domain: 'xrpl',
+      xrplNetwork: options.xrplNetwork ?? xrplNetworkFor(this.network),
+      account: options.account,
+      destination: coreVault,
+      amountDrops,
+      memos: [{ data: encodeDirectMintingMemo(options.recipient, options.executor) }],
+      directMinting: {
+        recipient: options.recipient,
+        ...(options.executor ? { executor: options.executor } : {}),
+      },
+      ...(options.taskId ? { taskId: options.taskId } : {}),
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+    };
   }
 
   /**

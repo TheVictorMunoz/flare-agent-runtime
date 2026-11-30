@@ -193,7 +193,6 @@ async function main() {
 
     for (const [name, args] of [
       ['flare_status', {}],
-      ['flare_network_info', {}],
       ['flare_get_balance', self ? { address: self } : {}],
       ['policy_get_effective_limits', {}],
       ['audit_list', { limit: 20 }],
@@ -204,7 +203,17 @@ async function main() {
     ]) {
       await call(name, args);
     }
-    if (cycle % 10 === 1) await call('fassets_get_state', {});
+    if (cycle % 10 === 1) {
+      // A Flare MCP builder's output (wnat_build_wrap on Coston2), evaluated only.
+      await call('flare_evaluate_transaction', {
+        transaction: {
+          chainId: 114,
+          to: '0xC67DCE33D7A8efA5FfEB961899C73fe01bCe9273',
+          data: '0xd0e30db0',
+          value: '1',
+        },
+      });
+    }
 
     const denied = await call('flare_evaluate_action', {
       type: 'native_transfer',

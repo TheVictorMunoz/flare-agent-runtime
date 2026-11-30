@@ -57,6 +57,8 @@ export class FlareClient {
   private readonly rpcUrl: string;
   private readonly tokenCache = new Map<string, TokenMetadata>();
   private readonly policyMetadataCache = new Map<string, { decimals: number; symbol?: string }>();
+  /** Block of the last receipt seen per sender, see {@link waitPastOwnWrite}. */
+  private readonly lastWriteBlock = new Map<string, bigint>();
 
   constructor(network: FlareNetworkName, options: { rpcUrl?: string } = {}) {
     const config = networkConfig(network);
@@ -216,15 +218,55 @@ export class FlareClient {
     options: { timeoutMs?: number; confirmations?: number } = {},
   ): Promise<TransactionReceipt> {
     try {
-      return await this.publicClient.waitForTransactionReceipt({
+      const receipt = await this.publicClient.waitForTransactionReceipt({
         hash,
         timeout: options.timeoutMs ?? 120_000,
         confirmations: options.confirmations ?? 1,
       });
+      const sender = receipt.from.toLowerCase();
+      if ((this.lastWriteBlock.get(sender) ?? -1n) < receipt.blockNumber) {
+        this.lastWriteBlock.set(sender, receipt.blockNumber);
+      }
+      return receipt;
     } catch (error) {
       throw new RpcError(
         `Timed out waiting for receipt ${hash}: ${error instanceof Error ? error.message : String(error)}. The transaction may still be pending; do not resubmit without checking.`,
         { transactionHash: hash },
+      );
+    }
+  }
+
+  /**
+   * Wait until the chain head is past the block of `from`'s last confirmed
+   * write, so a gas estimate does not run in that block.
+   *
+   * eth_estimateGas executes in the head block. Contracts that keep per-block
+   * checkpoints (WNat vote power, balance and supply history) update an existing
+   * checkpoint when a write already happened in that block, and push a new one
+   * otherwise. Estimating right after our own write therefore prices the cheap
+   * path, and the transaction lands in a later block on the expensive one: on
+   * Coston2 an unwrap right after a wrap estimated 114521 gas and used 176600.
+   * Gives up after `timeoutMs`, or when the head cannot be read, and lets the
+   * estimate run anyway.
+   */
+  async waitPastOwnWrite(from: Address, timeoutMs = 15_000): Promise<void> {
+    const block = this.lastWriteBlock.get(from.toLowerCase());
+    if (block === undefined) return;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      let head: bigint;
+      try {
+        head = await this.publicClient.getBlockNumber({ cacheTime: 0 });
+      } catch {
+        // Without a head the wait cannot be judged; let the estimate run.
+        return;
+      }
+      if (head > block) return;
+      if (Date.now() >= deadline) {
+        return;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(500, Math.max(0, deadline - Date.now()))),
       );
     }
   }

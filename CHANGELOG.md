@@ -10,6 +10,93 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ## [Unreleased]
 
+### Added
+
+- **Signing for the Flare MCP server.** The Flare MCP server
+  (`https://mcp.flare.network`) is read-only and returns unsigned transactions.
+  This runtime is now the wallet for them. `runtime.actionFromTransaction()`
+  takes a builder's `transaction` unchanged, checks the chain id, and attributes
+  the bytes to what they do: ERC-20 calldata becomes `token_transfer` /
+  `token_approve`, AssetManager `redeem`, `redeemAmount` and `reserveCollateral`
+  become FAssets actions, and everything else is a contract call decoded
+  against Flare protocol ABIs (WNat, delegation, RewardManager, FdcHub,
+  FastUpdateIncentiveManager, MintingTagManager, AssetManager).
+  `runtime.actionFromXrplPayment()` does the same for an XRPL `payment` plan.
+  MCP tools: `flare_evaluate_transaction`, `flare_execute_transaction`,
+  `xrpl_evaluate_payment`, `xrpl_execute_payment`. The MCP server now sends
+  instructions at initialize that tell an agent how the two servers split the
+  work. Every builder's real output is a test fixture
+  (`tests/fixtures/flare-mcp-builders.json`).
+- **Core Vault minting.** `fassets.prepareDirectMintingPayment()` builds the
+  standard one-payment FXRP mint; the direct-minting memo codec
+  (`src/fassets/direct-minting.ts`) follows the Developer Hub layout and was
+  checked against the Flare MCP server's encoder for both the 32- and 48-byte
+  forms.
+- **Policy rules by registry name.** A `contracts.allow` rule may give
+  `registry: WNat` instead of an address. It is resolved through
+  FlareContractRegistry when the runtime starts, so one policy works on every
+  network; a name that does not resolve stops startup.
+- ABI conformance now also covers IWNat, IVPToken, IRewardManager, IFdcHub,
+  IFastUpdateIncentiveManager and IMintingTagManager, and the snapshot moved to
+  `@flarenetwork/flare-wagmi-periphery-package` 3.9.0.
+
+### Removed
+
+- MCP tools `flare_read_ftso`, `flare_network_info`, `flare_resolve_contract`,
+  `fassets_get_state`, `fassets_prepare_mint`, `fassets_prepare_minting_payment`
+  and `fassets_prepare_redeem`. The Flare MCP server covers each of them, with
+  live fee quotes and Core Vault minting; its output is signed here through the
+  new tools. The library methods behind them are unchanged.
+
+### Security defaults
+
+- **A receiver named inside calldata or a minting memo must be this wallet or
+  on `recipients.allow`**, whatever `recipients.default` says. This covers the
+  `_recipient` of `RewardManager.claim`, `WNat.depositTo`,
+  `MintingTagManager.setMintingRecipient` and the recipient of a direct-minting
+  memo. The receiver is re-derived from the signed bytes, so a summary cannot
+  drop or rewrite it. A minting memo must also go to the Core Vault address read
+  from the AssetManager, or the payment is denied.
+- **An FXRP redemption must pay out to this wallet's XRPL account or an address
+  in `xrpl.allowedDestinations`.** Before, the payout address of a redemption was
+  not checked at all.
+- **AssetManager value calls are refused as raw contract calls.** `redeem`,
+  `redeemAmount`, `redeemWithTag`, `redeemFromCoreVault` and `reserveCollateral`
+  sent through `contract_call` would have burned or reserved FXRP with no FXRP
+  accounting and no payout check; they are now denied there, the way ERC-20
+  calldata already was.
+
+- **No XRP is sent to the Core Vault while FAssets is emergency-paused.** A
+  direct mint checks `emergencyPaused()`: any pause level makes
+  `executeDirectMinting` revert with `EmergencyPauseActive()`. On Coston2 on
+  2026-11-26 that happened while `mintingPaused()` read false, leaving a paid
+  mint stranded until the pause lifts. The refusal names the time it lifts.
+  `mintingPaused()` is still checked for legacy reservations, the only path it
+  stops, and no longer blocks Core Vault mints.
+
+### Fixed
+
+- **`flare-agent --version` printed the usage text and exited 1.** It now prints
+  the installed version (`--json` gives `{"version": ...}`), and the MCP server
+  reports the same version, both read from `package.json` instead of a
+  hardcoded string.
+- **Dependency advisories GHSA-qv5m-9pm6-hqp3 and GHSA-jpvv-r467-5p4w**
+  (`@hono/node-server`, reached through the MCP SDK) and the related `hono` and
+  `minimatch` advisories. Locked to `hono` 4.13.19 and `@hono/node-server`
+  2.1.8, the newest patched releases at least ten days old; dev tooling moved
+  to `typescript-eslint` 8.74.0. `npm audit` reports zero advisories.
+- **A write right after another write from the same wallet could run out of
+  gas.** Gas was estimated in the block of the previous write, where WNat and
+  other checkpointed contracts update an existing per-block checkpoint instead
+  of pushing a new one. On Coston2 an unwrap right after a wrap estimated 114521
+  gas, got a 137425 limit and reverted; it needs about 177000. The estimate now
+  waits (up to 15 s) until the chain is past the block of the wallet's last
+  confirmed transaction.
+- **Overloaded functions were decoded under the wrong signature.** The decoder
+  picked the ABI fragment by name, so WNat `deposit()` was reported as ERC-4626
+  `deposit(uint256,address)`, and a policy allowing `deposit()` refused it. It
+  now matches on the selector.
+
 The October 2026 battle test (`docs/battle-test-findings.md`) found and fixed
 the entries below marked T1 to T9. Read **Security** and **Security defaults**
 before upgrading.

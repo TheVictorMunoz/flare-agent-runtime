@@ -58,7 +58,12 @@ const RESERVATION = {
 type Overrides = Partial<typeof RESERVATION> & {
   assetMintingDecimals?: number;
   mintingPaused?: boolean;
+  emergencyPaused?: boolean;
+  emergencyPausedUntil?: bigint;
 };
+
+/** The Core Vault XRPL address on Coston2, as directMintingPaymentAddress() returns it. */
+const CORE_VAULT = 'rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p';
 
 /**
  * A `PublicClient` stub answering only the reads FAssets performs. Anything
@@ -82,6 +87,12 @@ function buildFAssets(overrides: Overrides = {}): FAssets {
           return FASSET;
         case 'mintingPaused':
           return overrides.mintingPaused ?? false;
+        case 'emergencyPaused':
+          return overrides.emergencyPaused ?? false;
+        case 'emergencyPausedUntil':
+          return overrides.emergencyPausedUntil ?? 0n;
+        case 'directMintingPaymentAddress':
+          return CORE_VAULT;
         case 'collateralReservationInfo':
           return reservation;
         case 'collateralReservationFee':
@@ -106,6 +117,65 @@ function buildFAssets(overrides: Overrides = {}): FAssets {
 
   return new FAssets(client, registry, 'coston2');
 }
+
+describe('FAssets Core Vault minting', () => {
+  const RECIPIENT: Address = '0xA0BB5d2b07D758325A0611b38067FC2E25b0a82c';
+
+  it('pays the Core Vault with a 32-byte memo naming the recipient', async () => {
+    const action = await buildFAssets().prepareDirectMintingPayment({
+      account: MINTER_XRPL,
+      amountDrops: '10200000',
+      recipient: RECIPIENT,
+    });
+    expect(action).toMatchObject({
+      type: 'xrpl_payment',
+      destination: CORE_VAULT,
+      amountDrops: '10200000',
+      directMinting: { recipient: RECIPIENT },
+    });
+    // The exact memo the Coston2 executor and FDC proof saw on 2026-11-26.
+    expect(action.memos).toEqual([
+      { data: '464250526641001800000000A0BB5D2B07D758325A0611B38067FC2E25B0A82C' },
+    ]);
+  });
+
+  it('refuses during an emergency pause, which mintingPaused() does not report', async () => {
+    // Coston2 on 2026-11-26: emergencyPaused() true, mintingPaused() false, and
+    // executeDirectMinting reverted with EmergencyPauseActive().
+    const paused = buildFAssets({ emergencyPaused: true, emergencyPausedUntil: 1_795_811_529n });
+    await expect(
+      paused.prepareDirectMintingPayment({
+        account: MINTER_XRPL,
+        amountDrops: '10200000',
+        recipient: RECIPIENT,
+      }),
+    ).rejects.toThrow(/emergency pause until 2026-11-27T20:32:09\.000Z/);
+  });
+
+  it('still mints through the Core Vault when only legacy minting is paused', async () => {
+    // mintingPaused() guards collateral reservations only; executeDirectMinting
+    // is gated by the emergency pause alone (DirectMintingFacet: notEmergencyPaused).
+    const action = await buildFAssets({ mintingPaused: true }).prepareDirectMintingPayment({
+      account: MINTER_XRPL,
+      amountDrops: '10200000',
+      recipient: RECIPIENT,
+    });
+    expect(action).toMatchObject({
+      destination: CORE_VAULT,
+      directMinting: { recipient: RECIPIENT },
+    });
+  });
+
+  it('refuses a non-positive amount', async () => {
+    await expect(
+      buildFAssets().prepareDirectMintingPayment({
+        account: MINTER_XRPL,
+        amountDrops: '0',
+        recipient: RECIPIENT,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedActionError);
+  });
+});
 
 describe('FAssets minting payment', () => {
   it('pays the lot value plus the agent minting fee, not the value alone', async () => {
