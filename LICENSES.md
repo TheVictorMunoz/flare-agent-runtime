@@ -24,7 +24,7 @@ Production dependencies: **121**
 | Package | Version | License |
 |---|---|---|
 | @adraffy/ens-normalize | 1.11.1 | MIT |
-| @hono/node-server | 2.1.5 | MIT |
+| @hono/node-server | 2.1.8 | MIT |
 | @modelcontextprotocol/sdk | 1.32.2 | MIT |
 | @noble/ciphers | 1.3.0 | MIT |
 | @noble/curves | 1.9.1 | MIT |
@@ -83,7 +83,7 @@ Production dependencies: **121**
 | gopd | 1.2.0 | MIT |
 | has-symbols | 1.1.0 | MIT |
 | hasown | 2.0.4 | MIT |
-| hono | 4.13.13 | MIT |
+| hono | 4.13.19 | MIT |
 | http-errors | 2.0.1 | MIT |
 | iconv-lite | 0.7.3 | MIT |
 | inherits | 2.0.4 | ISC |
