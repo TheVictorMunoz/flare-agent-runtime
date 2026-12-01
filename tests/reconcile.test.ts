@@ -262,3 +262,177 @@ describe('reconcile: the executor stores the signature before broadcast', () => 
     expect(record?.meta['signingStartedAt']).toBeDefined();
   });
 });
+
+describe('reconcile: interrupted XRPL payments are settled from the ledger', () => {
+  const XRPL_HASH = 'C'.repeat(64);
+
+  async function runtimeWithXrplRecord(
+    patch: { txHash?: string; meta?: JsonObject },
+    finalOutcome: { outcome: 'success' | 'failed' | 'expired' | 'unknown'; detail: string },
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), 'flare-agent-reconcile-xrpl-'));
+    dirs.push(dir);
+    const runtime = await createFlareAgentRuntime({
+      network: 'coston2',
+      rpcUrl,
+      logLevel: 'silent',
+      xrpl: { network: 'testnet' },
+      store: { kind: 'sqlite', path: join(dir, 'runtime.db') },
+      policy: parsePolicy({ agent: { name: 'reconcile-xrpl' }, networks: ['coston2'] }),
+    });
+    const outcome = await runtime.store.reserveSpend({
+      idempotencyKey: 'xrpl-1',
+      actionHash: `0x${'22'.repeat(32)}`,
+      actionType: 'xrpl_payment',
+      assetKey: 'xrpl:XRP',
+      assetAmount: '1000000',
+      usdAmount: '1',
+      windows: [],
+    });
+    if (outcome.status !== 'reserved') throw new Error('setup failed');
+    await runtime.store.updateSpendState(
+      outcome.record.id,
+      patch.txHash ? 'submitted' : 'reserved',
+      patch,
+    );
+    const lookup = vi.fn(async () => finalOutcome);
+    vi.spyOn(runtime, 'xrplClient').mockReturnValue({
+      finalOutcome: lookup,
+    } as unknown as ReturnType<FlareAgentRuntime['xrplClient']>);
+    return { runtime, spendId: outcome.record.id, lookup };
+  }
+
+  const SUBMITTED = {
+    txHash: XRPL_HASH,
+    meta: {
+      xrplSubmission: { network: 'testnet', lastLedgerSequence: 120, ledgerIndexAtPrepare: 100 },
+    },
+  };
+
+  it('confirms a payment the ledger validated with tesSUCCESS', async () => {
+    const { runtime, spendId, lookup } = await runtimeWithXrplRecord(SUBMITTED, {
+      outcome: 'success',
+      detail: 'validated tesSUCCESS',
+    });
+    const [outcome] = await runtime.reconcile();
+    expect(outcome?.outcome).toBe('confirmed');
+    expect(lookup).toHaveBeenCalledWith(XRPL_HASH, 100, 120);
+    expect((await runtime.store.getSpend(spendId))?.state).toBe('confirmed');
+    await runtime.close();
+  });
+
+  it('releases a payment proven absent up to its passed LastLedgerSequence', async () => {
+    const { runtime, spendId } = await runtimeWithXrplRecord(SUBMITTED, {
+      outcome: 'expired',
+      detail: 'not in ledgers 100..120',
+    });
+    const [outcome] = await runtime.reconcile();
+    expect(outcome?.outcome).toBe('released');
+    expect((await runtime.store.getSpend(spendId))?.state).toBe('released');
+    await runtime.close();
+  });
+
+  it('keeps open a payment whose outcome the ledger cannot yet prove', async () => {
+    const { runtime, spendId } = await runtimeWithXrplRecord(SUBMITTED, {
+      outcome: 'unknown',
+      detail: 'not found yet',
+    });
+    const [outcome] = await runtime.reconcile();
+    expect(outcome?.outcome).toBe('unknown');
+    expect((await runtime.store.getSpend(spendId))?.state).toBe('submitted');
+    await runtime.close();
+  });
+
+  it('releases a payment that never reached submission, without a ledger lookup', async () => {
+    const { runtime, spendId, lookup } = await runtimeWithXrplRecord(
+      {},
+      { outcome: 'unknown', detail: 'unused' },
+    );
+    const [outcome] = await runtime.reconcile();
+    expect(outcome?.outcome).toBe('released');
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await runtime.store.getSpend(spendId))?.state).toBe('released');
+    await runtime.close();
+  });
+
+  it('leaves a payment recorded on another XRPL network alone', async () => {
+    const { runtime, spendId, lookup } = await runtimeWithXrplRecord(
+      { txHash: XRPL_HASH, meta: { xrplSubmission: { network: 'mainnet' } } },
+      { outcome: 'success', detail: 'unused' },
+    );
+    expect(await runtime.reconcile()).toEqual([]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect((await runtime.store.getSpend(spendId))?.state).toBe('submitted');
+    await runtime.close();
+  });
+
+  it('lists the open payment in status so an agent sees it before retrying', async () => {
+    const { runtime } = await runtimeWithXrplRecord(SUBMITTED, {
+      outcome: 'unknown',
+      detail: 'unused',
+    });
+    vi.spyOn(runtime.flare, 'networkInfo').mockResolvedValue({} as never);
+    const open = (await runtime.status())['openActions'] as JsonObject[];
+    expect(open).toHaveLength(1);
+    expect(open[0]?.['transactionHash']).toBe(XRPL_HASH);
+    await runtime.close();
+  });
+});
+
+describe('reconcile: a crash cannot turn a retry into a second payment', () => {
+  it('refuses the same action under a fresh key while the first copy is unsettled', async () => {
+    // Joint test 2026-12-01: the server was killed after broadcasting an
+    // unwrap. The agent's retry would carry a new idempotency key, and before
+    // this guard the runtime would have signed the same unwrap again.
+    const { wallet } = buildHarness(basePolicy());
+    const action = normalizeAction({
+      type: 'native_transfer',
+      network: 'coston2',
+      recipient: BOB,
+      amount: '1',
+    });
+    const first = await wallet.authorize(action, { idempotencyKey: 'before-crash' });
+    await wallet.markSubmitted(first, SIGNED_HASH);
+
+    const retry = wallet.authorize(action, { idempotencyKey: 'after-restart' });
+    await expect(retry).rejects.toMatchObject({
+      code: 'RECONCILIATION_REQUIRED',
+      details: { match: 'same_action', existingIdempotencyKey: 'before-crash' },
+    });
+    await expect(retry).rejects.toThrow(SIGNED_HASH);
+  });
+});
+
+describe('reconcile: a failure before signing does not block the retry', () => {
+  const transfer = () =>
+    normalizeAction({ type: 'native_transfer', network: 'coston2', recipient: BOB, amount: '1' });
+  const request = {
+    to: BOB,
+    data: '0x' as const,
+    value: 1n,
+    chainId: 114,
+    gas: 21_000n,
+    maxFeePerGas: 25_000_000_000n,
+  };
+
+  it('releases a grant that never signed, so the same action can run again', async () => {
+    const { wallet, store } = buildHarness(basePolicy());
+    const grant = await wallet.authorize(transfer(), { idempotencyKey: 'estimate-failed' });
+    await wallet.closeAfterFailure(grant, new Error('gas estimation failed'));
+
+    expect((await store.getSpend(grant.spendId as string))?.state).toBe('released');
+    await expect(wallet.authorize(transfer(), { idempotencyKey: 'retry' })).resolves.toBeDefined();
+  });
+
+  it('keeps a grant that signed on hold, and the same action stays refused', async () => {
+    const { wallet, store } = buildHarness(basePolicy());
+    const grant = await wallet.authorize(transfer(), { idempotencyKey: 'signed-then-lost' });
+    await wallet.signEvmTransaction(grant, request);
+    await wallet.closeAfterFailure(grant, new Error('socket hang up'));
+
+    expect((await store.getSpend(grant.spendId as string))?.state).toBe('submitted');
+    await expect(wallet.authorize(transfer(), { idempotencyKey: 'retry' })).rejects.toMatchObject({
+      code: 'RECONCILIATION_REQUIRED',
+    });
+  });
+});

@@ -252,7 +252,17 @@ export class XrplClient {
 
     // Record submission before the network call: an XRPL payment that lands
     // after a lost response must not look like it never happened.
-    await wallet.markSubmitted(grant, signed.hash);
+    // The expiry is stored so reconciliation can prove a lost payment can no
+    // longer land, instead of leaving it open forever.
+    const lastLedgerSequence = (prepared.transaction as { LastLedgerSequence?: number })
+      .LastLedgerSequence;
+    await wallet.markSubmitted(grant, signed.hash, {
+      xrplSubmission: {
+        network: this.network,
+        lastLedgerSequence: lastLedgerSequence ?? null,
+        ledgerIndexAtPrepare: prepared.ledgerIndexAtPrepare ?? null,
+      },
+    });
 
     try {
       const response = await client.submitAndWait(
@@ -279,6 +289,59 @@ export class XrplClient {
         `XRPL submission failed after the transaction was signed (hash ${signed.hash}): ${error instanceof Error ? error.message : String(error)}. Check the ledger for this hash before resubmitting.`,
         { hash: signed.hash },
       );
+    }
+  }
+
+  /**
+   * Final outcome of a submitted payment, for reconciliation.
+   *
+   * `expired` is returned only when the server says it searched every ledger
+   * from `minLedger` to `lastLedgerSequence` and the validated ledger is past
+   * `lastLedgerSequence`: then the signed transaction can never be included.
+   * Anything less certain is `unknown`, so the caller keeps the record open.
+   */
+  async finalOutcome(
+    hash: string,
+    minLedger: number | undefined,
+    lastLedgerSequence: number | undefined,
+  ): Promise<{ outcome: 'success' | 'failed' | 'expired' | 'unknown'; detail: string }> {
+    const client = await this.connect();
+    try {
+      const response = await client.request({
+        command: 'tx',
+        transaction: hash,
+        ...(minLedger !== undefined && lastLedgerSequence !== undefined
+          ? { min_ledger: minLedger, max_ledger: lastLedgerSequence }
+          : {}),
+      });
+      const result = response.result as unknown as Record<string, unknown>;
+      if (result['validated'] !== true) {
+        return { outcome: 'unknown', detail: 'found but not yet validated' };
+      }
+      const meta = result['meta'] as { TransactionResult?: string } | undefined;
+      const code = meta?.TransactionResult ?? 'unknown';
+      return code === 'tesSUCCESS'
+        ? { outcome: 'success', detail: `validated ${code}` }
+        : { outcome: 'failed', detail: `validated ${code}` };
+    } catch (error) {
+      const data = (error as { data?: { error?: string; searched_all?: boolean } }).data;
+      if (data?.error !== 'txnNotFound') {
+        return {
+          outcome: 'unknown',
+          detail: `lookup failed: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      if (minLedger === undefined || lastLedgerSequence === undefined) {
+        return { outcome: 'unknown', detail: 'not found, and no ledger range was recorded' };
+      }
+      const validated = await client.getLedgerIndex().catch(() => undefined);
+      if (data.searched_all === true && validated !== undefined && validated > lastLedgerSequence) {
+        return {
+          outcome: 'expired',
+          detail: `not in ledgers ${minLedger}..${lastLedgerSequence}, and ledger ${validated} is past its LastLedgerSequence`,
+        };
+      }
+      return { outcome: 'unknown', detail: 'not found yet; its LastLedgerSequence has not passed' };
     }
   }
 

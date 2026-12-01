@@ -53,6 +53,18 @@ const envelope = {
   LastLedgerSequence: 5_000_020,
 };
 
+// Each grant is a distinct payment (amount 1000 + n drops): the runtime refuses
+// an identical action while an earlier copy is unsettled, and these tests are
+// about the grant ceiling, not about repeats.
+let paymentCounter = 0;
+function nextAction(): typeof action {
+  paymentCounter += 1;
+  return { ...action, amountDrops: String(1000 + paymentCounter) };
+}
+function envelopeFor(grant: { action: unknown }): typeof envelope {
+  return { ...envelope, Amount: (grant.action as typeof action).amountDrops };
+}
+
 describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', () => {
   // The recorded proof of concept, at the exact boundary that used to fail.
   it('settles the first of 513 signed grants', async () => {
@@ -62,12 +74,12 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
       maxOutstandingSignedGrants: 1000,
     });
 
-    const first = await wallet.authorize(action);
-    await wallet.signXrplTransaction(first, { transaction: envelope });
+    const first = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(first, { transaction: envelopeFor(first) });
 
     for (let i = 0; i < 512; i += 1) {
-      const grant = await wallet.authorize(action);
-      await wallet.signXrplTransaction(grant, { transaction: envelope });
+      const grant = await wallet.authorize(nextAction());
+      await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
     }
     expect(xrplSigner.signCallCount).toBe(513);
     expect(wallet.outstandingSignedGrantCount()).toBe(513);
@@ -82,11 +94,11 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
   it('marks a submitted transaction on a grant signed long before', async () => {
     const { wallet, store } = buildHarness(policy(), { maxOutstandingSignedGrants: 1000 });
 
-    const first = await wallet.authorize(action);
-    await wallet.signXrplTransaction(first, { transaction: envelope });
+    const first = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(first, { transaction: envelopeFor(first) });
     for (let i = 0; i < 600; i += 1) {
-      const grant = await wallet.authorize(action);
-      await wallet.signXrplTransaction(grant, { transaction: envelope });
+      const grant = await wallet.authorize(nextAction());
+      await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
     }
 
     await wallet.markSubmitted(first, 'ABCDEF');
@@ -99,11 +111,11 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
   it('releases the first of many signed grants', async () => {
     const { wallet, store } = buildHarness(policy(), { maxOutstandingSignedGrants: 1000 });
 
-    const first = await wallet.authorize(action);
-    await wallet.signXrplTransaction(first, { transaction: envelope });
+    const first = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(first, { transaction: envelopeFor(first) });
     for (let i = 0; i < 520; i += 1) {
-      const grant = await wallet.authorize(action);
-      await wallet.signXrplTransaction(grant, { transaction: envelope });
+      const grant = await wallet.authorize(nextAction());
+      await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
     }
 
     // FLARE-RT-002: release() on a grant signed long before must still work.
@@ -118,8 +130,8 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
   it('frees an outstanding slot only on settle or release', async () => {
     const { wallet } = buildHarness(policy(), { maxOutstandingSignedGrants: 1000 });
 
-    const grant = await wallet.authorize(action);
-    await wallet.signXrplTransaction(grant, { transaction: envelope });
+    const grant = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
     expect(wallet.outstandingSignedGrantCount()).toBe(1);
 
     // Bookkeeping short of terminal must not retire the grant.
@@ -137,15 +149,15 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
 
     const grants = [];
     for (let i = 0; i < 3; i += 1) {
-      const grant = await wallet.authorize(action);
-      await wallet.signXrplTransaction(grant, { transaction: envelope });
+      const grant = await wallet.authorize(nextAction());
+      await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
       grants.push(grant);
     }
     expect(xrplSigner.signCallCount).toBe(3);
 
-    const overflow = await wallet.authorize(action);
+    const overflow = await wallet.authorize(nextAction());
     await expect(
-      wallet.signXrplTransaction(overflow, { transaction: envelope }),
+      wallet.signXrplTransaction(overflow, { transaction: envelopeFor(overflow) }),
     ).rejects.toBeInstanceOf(ReconciliationRequiredError);
     expect(xrplSigner.signCallCount).toBe(3);
 
@@ -155,20 +167,20 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
     }
 
     // And signing resumes once the backlog is cleared.
-    await wallet.signXrplTransaction(overflow, { transaction: envelope });
+    await wallet.signXrplTransaction(overflow, { transaction: envelopeFor(overflow) });
     expect(xrplSigner.signCallCount).toBe(4);
   });
 
   it('names the outstanding work in the reconciliation error', async () => {
     const { wallet } = buildHarness(policy(), { maxOutstandingSignedGrants: 1 });
 
-    const first = await wallet.authorize(action);
-    await wallet.signXrplTransaction(first, { transaction: envelope });
+    const first = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(first, { transaction: envelopeFor(first) });
 
-    const overflow = await wallet.authorize(action);
-    await expect(wallet.signXrplTransaction(overflow, { transaction: envelope })).rejects.toThrow(
-      /outstandingSignedActions/,
-    );
+    const overflow = await wallet.authorize(nextAction());
+    await expect(
+      wallet.signXrplTransaction(overflow, { transaction: envelopeFor(overflow) }),
+    ).rejects.toThrow(/outstandingSignedActions/);
   });
 
   // Grant objects do not survive a restart. The durable record of the same
@@ -176,12 +188,12 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
   it('exposes unsettled signed work durably, for recovery after a restart', async () => {
     const { wallet } = buildHarness(policy(), { maxOutstandingSignedGrants: 1000 });
 
-    const settled = await wallet.authorize(action);
-    await wallet.signXrplTransaction(settled, { transaction: envelope });
+    const settled = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(settled, { transaction: envelopeFor(settled) });
     await wallet.settle(settled, { status: 'confirmed', transactionHash: 'ABCDEF' });
 
-    const broadcast = await wallet.authorize(action);
-    await wallet.signXrplTransaction(broadcast, { transaction: envelope });
+    const broadcast = await wallet.authorize(nextAction());
+    await wallet.signXrplTransaction(broadcast, { transaction: envelopeFor(broadcast) });
     await wallet.markSubmitted(broadcast, 'FEDCBA');
 
     const outstanding = await wallet.outstandingSignedActions();
@@ -192,12 +204,12 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
 
   it('still refuses a second signature from one grant', async () => {
     const { wallet, xrplSigner } = buildHarness(policy());
-    const grant = await wallet.authorize(action);
+    const grant = await wallet.authorize(nextAction());
 
-    await wallet.signXrplTransaction(grant, { transaction: envelope });
-    await expect(wallet.signXrplTransaction(grant, { transaction: envelope })).rejects.toThrow(
-      /already been used to sign/,
-    );
+    await wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) });
+    await expect(
+      wallet.signXrplTransaction(grant, { transaction: envelopeFor(grant) }),
+    ).rejects.toThrow(/already been used to sign/);
     expect(xrplSigner.signCallCount).toBe(1);
   });
 
@@ -224,10 +236,10 @@ describe('FLARE-RT-002: a signed grant stays reconcilable until it is settled', 
     const first = await wallet.authorize(evmAction);
     await wallet.signEvmTransaction(first, request);
 
-    const overflow = await wallet.authorize(evmAction);
-    await expect(wallet.signEvmTransaction(overflow, request)).rejects.toBeInstanceOf(
-      ReconciliationRequiredError,
-    );
+    const overflow = await wallet.authorize({ ...evmAction, amount: '2' } as typeof evmAction);
+    await expect(
+      wallet.signEvmTransaction(overflow, { ...request, value: 2n }),
+    ).rejects.toBeInstanceOf(ReconciliationRequiredError);
     expect(evmSigner.signCallCount).toBe(1);
   });
 });

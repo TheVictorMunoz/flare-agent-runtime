@@ -216,7 +216,26 @@ export class SqliteStore implements Store {
         )
         .get(request.idempotencyKey) as Row | undefined;
       if (duplicate) {
-        return { status: 'duplicate', record: this.rowToSpend(duplicate) };
+        return {
+          status: 'duplicate',
+          record: this.rowToSpend(duplicate),
+          match: 'idempotency_key',
+        };
+      }
+
+      // The same action under a different key while an earlier copy is still
+      // unsettled. After a crash the caller cannot tell whether the first one
+      // went out, and a fresh key would otherwise sign it a second time.
+      // x402 is excluded: its payments are bound to a signed nonce and have their
+      // own reconciliation (`x402.reconcile()`), and an x402 action carries no
+      // per-request field, so this rule would block every repeat of a paid call.
+      const sameAction = this.db
+        .prepare(
+          `SELECT * FROM spend WHERE action_hash = ? AND action_type = ? AND action_type NOT LIKE 'x402%' AND state IN ('reserved','submitted') LIMIT 1`,
+        )
+        .get(request.actionHash, request.actionType) as Row | undefined;
+      if (sameAction) {
+        return { status: 'duplicate', record: this.rowToSpend(sameAction), match: 'same_action' };
       }
 
       // The engine needs every consuming record; windows are applied in memory

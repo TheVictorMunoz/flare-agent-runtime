@@ -110,7 +110,9 @@ describe('policy: transaction limits', () => {
           type: 'native_transfer',
           network: 'coston2',
           recipient: BOB,
-          amount: '30000000000000000000',
+          // Distinct amounts: identical actions would be refused as repeats
+          // before the limit is even consulted.
+          amount: `2999999999999999999${index}`,
           idempotencyKey: `concurrent-${index}`,
         }),
       ),
@@ -138,7 +140,7 @@ describe('policy: transaction limits', () => {
           type: 'native_transfer',
           network: 'coston2',
           recipient: BOB,
-          amount: '1',
+          amount: `${index + 1}`,
           idempotencyKey: `rate-${index}`,
         }),
       );
@@ -150,7 +152,7 @@ describe('policy: transaction limits', () => {
           type: 'native_transfer',
           network: 'coston2',
           recipient: BOB,
-          amount: '1',
+          amount: '3',
           idempotencyKey: 'rate-3',
         }),
       ),

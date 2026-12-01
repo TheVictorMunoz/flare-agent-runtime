@@ -348,7 +348,7 @@ export class AgentWallet {
           spendId: outcome.record.id,
           status: 'needs_reconciliation',
         });
-        throw this.duplicateError(idempotencyKey, outcome.record);
+        throw this.duplicateError(idempotencyKey, outcome.record, outcome.match);
       }
 
       spendId = outcome.record.id;
@@ -424,17 +424,25 @@ export class AgentWallet {
     return grant;
   }
 
-  private duplicateError(idempotencyKey: string, record: SpendRecord): ReconciliationRequiredError {
-    return new ReconciliationRequiredError(
-      `An action with idempotency key ${idempotencyKey} is already ${record.state}. Reconcile its outcome before retrying; the runtime will not move value twice for the same key.`,
-      {
-        idempotencyKey,
-        spendId: record.id,
-        state: record.state,
-        transactionHash: record.txHash ?? null,
-        actionHash: record.actionHash,
-      },
-    );
+  private duplicateError(
+    idempotencyKey: string,
+    record: SpendRecord,
+    match: 'idempotency_key' | 'same_action' = 'idempotency_key',
+  ): ReconciliationRequiredError {
+    const tx = record.txHash ? ` (transaction ${record.txHash})` : '';
+    const message =
+      match === 'same_action'
+        ? `The same action is already ${record.state} under idempotency key ${record.idempotencyKey}${tx} and its outcome is not settled. Check that transaction before retrying; the owner settles it with \`flare-agent reconcile\`. The runtime will not sign the same action again while an earlier copy may still land.`
+        : `An action with idempotency key ${idempotencyKey} is already ${record.state}. Reconcile its outcome before retrying; the runtime will not move value twice for the same key.`;
+    return new ReconciliationRequiredError(message, {
+      match,
+      existingIdempotencyKey: record.idempotencyKey,
+      idempotencyKey,
+      spendId: record.id,
+      state: record.state,
+      transactionHash: record.txHash ?? null,
+      actionHash: record.actionHash,
+    });
   }
 
   private assertSignerFor(action: AgentAction): void {
@@ -1022,12 +1030,17 @@ export class AgentWallet {
   }
 
   /** Mark the reservation as submitted once a transaction is broadcast. */
-  async markSubmitted(grant: AuthorizationGrant, transactionHash?: string): Promise<void> {
+  async markSubmitted(
+    grant: AuthorizationGrant,
+    transactionHash?: string,
+    meta?: JsonObject,
+  ): Promise<void> {
     this.assertGrantKnown(grant);
     for (const id of [grant.spendId, grant.nativeSpendId]) {
       if (!id) continue;
       await this.store.updateSpendState(id, 'submitted', {
         ...(transactionHash ? { txHash: transactionHash } : {}),
+        ...(meta ? { meta } : {}),
       });
     }
   }
@@ -1100,6 +1113,24 @@ export class AgentWallet {
    * Only safe when the runtime is certain nothing was signed. Anything that
    * reached a signer must go through `settle` with `needs_reconciliation`.
    */
+  /**
+   * Close out a grant after its execution threw.
+   *
+   * A grant that signed may be on chain, so it is kept as
+   * `needs_reconciliation`. One that never reached the signer is released: its
+   * hold would otherwise outlive the failure and, because the same action is
+   * refused while an earlier copy is open, block an honest retry until an owner
+   * reconciled something that never left the process.
+   */
+  async closeAfterFailure(grant: AuthorizationGrant, error: unknown): Promise<void> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.#consumedGrants.has(grant)) {
+      await this.settle(grant, { status: 'needs_reconciliation', error: { message } });
+      return;
+    }
+    await this.release(grant, `failed before signing: ${message}`);
+  }
+
   async release(grant: AuthorizationGrant, reason: string): Promise<void> {
     this.assertGrantKnown(grant);
     // A grant that has signed cannot be "released": its signature may already

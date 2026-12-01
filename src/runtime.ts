@@ -48,6 +48,7 @@ import { FlareClient } from './flare/client.js';
 import { FlareExecutor, type EvmExecutionResult } from './flare/executor.js';
 import { DEFAULT_FTSO_FEEDS } from './flare/ftso.js';
 import { openStore, type Store, type StoreConfig } from './persistence/index.js';
+import type { SpendRecord } from './persistence/types.js';
 import { ApprovalManager } from './policy/approvals.js';
 import {
   PolicyEngine,
@@ -288,6 +289,15 @@ export class FlareAgentRuntime {
       tools: this.tools.size,
       policyAgent: this.policy.agent.name,
       policyExpiresAt: this.policy.agent.expiresAt ?? null,
+      // Writes that reached the ledger of record but never settled, for example
+      // after a crash. An agent reads this before deciding to retry.
+      openActions: (await this.wallet.outstandingSignedActions()).map((record) => ({
+        idempotencyKey: record.idempotencyKey,
+        actionType: record.actionType,
+        state: record.state,
+        transactionHash: record.txHash ?? null,
+        createdAt: record.createdAt,
+      })),
     };
   }
 
@@ -449,14 +459,9 @@ export class FlareAgentRuntime {
         usdValue: grant.evaluation.usdAmount,
       };
     } catch (error) {
-      // The transaction was signed, so its fate is unknown. Keep the spend
-      // recorded and flag it rather than releasing the hold.
-      await this.wallet
-        .settle(grant, {
-          status: 'needs_reconciliation',
-          error: { message: error instanceof Error ? error.message : String(error) },
-        })
-        .catch(() => {});
+      // Signed: its fate is unknown, so the hold stays as needs_reconciliation.
+      // Not signed: nothing left the process, so the hold is released.
+      await this.wallet.closeAfterFailure(grant, error).catch(() => {});
       throw error;
     }
   }
@@ -499,12 +504,7 @@ export class FlareAgentRuntime {
         usdValue: grant.evaluation.usdAmount,
       };
     } catch (error) {
-      await this.wallet
-        .settle(grant, {
-          status: 'needs_reconciliation',
-          error: { message: error instanceof Error ? error.message : String(error) },
-        })
-        .catch(() => {});
+      await this.wallet.closeAfterFailure(grant, error).catch(() => {});
       throw error;
     }
   }
@@ -930,13 +930,21 @@ export class FlareAgentRuntime {
    *   as it is and reported, because only an operator can tell whether that
    *   signature escaped.
    *
-   * XRPL and x402 records are not touched here.
+   * XRPL payments are settled from the ledger: validated means confirmed or
+   * released by its result code; a payment the server proves absent from every
+   * ledger up to its LastLedgerSequence, now passed, is released. Anything
+   * else stays open. x402 records are settled by `x402.reconcile()`.
    */
   async reconcile(): Promise<ReconcileOutcome[]> {
     const outcomes: ReconcileOutcome[] = [];
     const client = this.flare.publicClient;
     for (const record of await this.wallet.outstandingSignedActions()) {
-      if (record.actionType === 'xrpl_payment' || record.actionType.startsWith('x402')) continue;
+      if (record.actionType.startsWith('x402')) continue;
+      if (record.actionType === 'xrpl_payment') {
+        const outcome = await this.reconcileXrpl(record);
+        if (outcome) outcomes.push(outcome);
+        continue;
+      }
       const signed = record.meta['signedTransaction'] as
         { hash: Hex; raw: Hex; nonce: number; from: Address; chainId: number } | undefined;
       const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
@@ -1017,6 +1025,40 @@ export class FlareAgentRuntime {
       });
     }
     return outcomes;
+  }
+
+  private async reconcileXrpl(record: SpendRecord): Promise<ReconcileOutcome | undefined> {
+    const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
+    const submission = record.meta['xrplSubmission'] as
+      | {
+          network?: string;
+          lastLedgerSequence?: number | null;
+          ledgerIndexAtPrepare?: number | null;
+        }
+      | undefined;
+    if (!record.txHash) {
+      // Submission is recorded before the network call, so a payment with no
+      // hash was never sent: the signed blob died with the process.
+      await this.store.updateSpendState(record.id, 'released', {
+        meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never submitted' },
+      });
+      return { ...base, outcome: 'released', detail: 'never submitted' };
+    }
+    if (submission?.network && submission.network !== this.xrplOptions.network) return undefined;
+    const final = await this.xrplClient().finalOutcome(
+      record.txHash,
+      submission?.ledgerIndexAtPrepare ?? undefined,
+      submission?.lastLedgerSequence ?? undefined,
+    );
+    if (final.outcome === 'unknown') {
+      return { ...base, outcome: 'unknown', transactionHash: record.txHash, detail: final.detail };
+    }
+    const state = final.outcome === 'success' ? 'confirmed' : 'released';
+    await this.store.updateSpendState(record.id, state, {
+      txHash: record.txHash,
+      meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: final.detail },
+    });
+    return { ...base, outcome: state, transactionHash: record.txHash, detail: final.detail };
   }
 
   async close(): Promise<void> {

@@ -12,6 +12,14 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ### Added
 
+- **`openActions` in `flare_status`.** Writes that were signed or reserved and
+  never settled, with their transaction hash. An agent recovering from a crash
+  reads this before deciding whether to retry.
+- **XRPL in `flare-agent reconcile`.** The XRPL submit path now records the
+  payment's `LastLedgerSequence`. Reconcile confirms a validated payment and
+  releases one the ledger proves absent from every ledger up to that bound once
+  it has passed (`XrplClient.finalOutcome`). Anything less certain stays open.
+
 - **Signing for the Flare MCP server.** The Flare MCP server
   (`https://mcp.flare.network`) is read-only and returns unsigned transactions.
   This runtime is now the wallet for them. `runtime.actionFromTransaction()`
@@ -73,9 +81,24 @@ upgrading; nothing else in a release can widen your agent's authority.
   mint stranded until the pause lifts. The refusal names the time it lifts.
   `mintingPaused()` is still checked for legacy reservations, the only path it
   stops, and no longer blocks Core Vault mints.
+- **The same action is refused while an earlier copy is open.** Found in the
+  2026-12-01 joint test: the MCP server was killed after broadcasting an unwrap,
+  and the agent's retry would have carried a fresh idempotency key, which the
+  runtime treated as a new intent and would have signed again. A reservation is
+  now refused when a reserved or submitted record exists for the same action
+  hash and type, under any key, with the earlier key and transaction hash in the
+  error. x402 is excluded (nonce-bound, reconciled by `x402.reconcile()`).
+- **FCC is off by default.** The integration is paused and its MCP tools were
+  removed, but an omitted `fcc` section still read as `enabled: true`. It now
+  defaults to `false`.
 
 ### Fixed
 
+- **A failure before signing no longer leaves a hold that needs an owner.** An
+  EVM or XRPL execution that threw was always recorded as
+  `needs_reconciliation`, even when nothing had been signed (a failed gas
+  estimate, a refused envelope). Now only a grant that signed is kept;
+  one that never reached the signer is released (`wallet.closeAfterFailure`).
 - **The example policies expired on 2026-12-31.** `agent-policy.yaml` and the
   README example would have denied every write a month after release, with no
   obvious cause. Moved to 2027-12-31, and a test now fails when the shipped

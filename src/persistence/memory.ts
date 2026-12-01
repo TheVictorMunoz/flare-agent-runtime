@@ -70,7 +70,28 @@ export class MemoryStore implements Store {
           record.state !== 'failed',
       );
       if (existingByKey) {
-        return { status: 'duplicate', record: clone(existingByKey) } satisfies ReserveSpendOutcome;
+        return {
+          status: 'duplicate',
+          record: clone(existingByKey),
+          match: 'idempotency_key',
+        } satisfies ReserveSpendOutcome;
+      }
+
+      // Same rule as the SQLite adapter: an unsettled earlier copy of this
+      // exact action blocks a new one, whatever key it carries. x402 excluded.
+      const sameAction = [...this.spend.values()].find(
+        (record) =>
+          record.actionHash === request.actionHash &&
+          record.actionType === request.actionType &&
+          !record.actionType.startsWith('x402') &&
+          (record.state === 'reserved' || record.state === 'submitted'),
+      );
+      if (sameAction) {
+        return {
+          status: 'duplicate',
+          record: clone(sameAction),
+          match: 'same_action',
+        } satisfies ReserveSpendOutcome;
       }
 
       const reasons = evaluateReservation([...this.spend.values()], request, this.clock.now());

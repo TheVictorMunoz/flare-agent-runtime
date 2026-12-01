@@ -81,7 +81,7 @@ third party.**
 
 | | |
 |---|---|
-| Automated tests | **735** tests, of which **213** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
+| Automated tests | **758** tests, of which **213** are dedicated attack tests. Green on Node 22 and 24, Linux and Windows. `npm run count:tests` reproduces both figures and `npm run verify` fails if this row drifts |
 | Coston2 | Signed native transfer, `WNat.deposit()` and ERC-20 transfer, each confirmed by reading the chain. Policy denials, selector allowlisting, simulation gating and a full approval round trip |
 | XRPL testnet | Signed payment confirmed on ledger, Smart Account memo intact byte for byte, cumulative limit enforced against real spend |
 | Flare mainnet | 2026-11-03: a USD₮0 x402 payment settled through the ProofRails facilitator, its receipt anchored and the evidence bundle verified on all seven checks; a duplicate request refused with the payer balance unchanged. Signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain. An owner approval used once, then refused twice after a restart on the same SQLite file |
@@ -605,6 +605,14 @@ step 5  resulting Flare action
 A value-moving step interrupted mid-flight stays `running` and the workflow
 moves to `needs_reconciliation`. Re-running it raises
 `ReconciliationRequiredError` until a human or a `reconcile` hook resolves it.
+
+The same rule holds for single actions. After a crash or a lost response, a
+write that was signed or reserved stays open, and `flare_status` lists it under
+`openActions`. The runtime refuses the same action again, under any
+idempotency key, until that copy is settled; a failure before signing releases
+its hold at once. `flare-agent reconcile` settles open EVM and XRPL records from
+the chain: a validated XRPL payment is confirmed, and one the ledger proves
+absent up to its `LastLedgerSequence` is released.
 
 This SDK prepares and evaluates. It is not an FAssets agent or an executor. See
 [`docs/xrp-smart-accounts.md`](docs/xrp-smart-accounts.md).

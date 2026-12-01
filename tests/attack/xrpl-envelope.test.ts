@@ -91,6 +91,8 @@ describe('FLARE-RT-001: the XRPL transaction envelope is bounded, not just the p
       wallet.signXrplTransaction(grant, { transaction: envelope({ Fee: '101' }) }),
     ).rejects.toThrow(/exceeds xrpl.maxFeeDrops/);
     expect(xrplSigner.signCallCount).toBe(0);
+    // As the runtime does after a refusal before signing: release the hold.
+    await wallet.closeAfterFailure(grant, new Error('envelope refused'));
 
     const second = await wallet.authorize(action);
     await wallet.signXrplTransaction(second, { transaction: envelope({ Fee: '100' }) });
@@ -189,6 +191,8 @@ describe('FLARE-RT-001: the XRPL transaction envelope is bounded, not just the p
       }),
     ).rejects.toThrow(/maxLedgerValidityWindow/);
     expect(xrplSigner.signCallCount).toBe(0);
+    // As the runtime does after a refusal before signing: release the hold.
+    await wallet.closeAfterFailure(grant, new Error('envelope refused'));
 
     const second = await wallet.authorize(action);
     await wallet.signXrplTransaction(second, {

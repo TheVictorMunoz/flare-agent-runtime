@@ -38,6 +38,7 @@ export const SERVER_INSTRUCTIONS = [
   'Use the Flare MCP server (https://mcp.flare.network) to read Flare and to build transactions: its *_build_* tools return an unsigned `transaction`, and fassets_prepare_minting_payment returns an XRPL `payment`.',
   'Pass that `transaction` to flare_evaluate_transaction to see what it does and whether policy allows it, then flare_execute_transaction to sign and send it. Pass a `payment` to xrpl_evaluate_payment / xrpl_execute_payment.',
   'Build with from = the address flare_status reports, so the builder simulates as this wallet. A DENY lists its reasons; REQUIRE_APPROVAL means the owner must approve through the CLI, then retry with approvalId.',
+  'If a write was interrupted (a crash, a timeout, a lost response), read openActions in flare_status before retrying: a listed action may already be on chain. The runtime refuses to sign the same action again while an earlier copy is open. Check its transaction hash, and leave settling it to the owner (`flare-agent reconcile`).',
 ].join('\n');
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -109,7 +110,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Runtime status',
       description:
-        'Network, signer kinds, addresses and store backend. Contains no secret material.',
+        'Network, signer kinds, addresses, store backend, and openActions: writes that were signed or reserved but never settled. Check these before retrying after an interruption. Contains no secret material.',
       inputSchema: {},
     },
     async () => guard(() => runtime.status()),

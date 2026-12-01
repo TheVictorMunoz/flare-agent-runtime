@@ -35,10 +35,17 @@ afterAll(() => {
   }
 });
 
+let hashCounter = 0;
+/** A distinct action per call, unless a test pins `actionHash` to model a repeat. */
+function distinctHash(): Hex {
+  hashCounter += 1;
+  return `0x${hashCounter.toString(16).padStart(64, '0')}`;
+}
+
 function request(overrides: Partial<ReserveSpendRequest> = {}): ReserveSpendRequest {
   return {
     idempotencyKey: `key-${Math.random()}`,
-    actionHash: HASH,
+    actionHash: distinctHash(),
     actionType: 'native_transfer',
     assetKey: 'coston2:native',
     assetAmount: '1000',
@@ -102,6 +109,59 @@ function describeStore(name: string, create: (clock: FixedClock) => Store): void
       if (first.status === 'reserved' && second.status === 'duplicate') {
         expect(second.record.id).toBe(first.record.id);
       }
+      await store.close();
+    });
+
+    it('refuses the same action under a new key while the first is unsettled', async () => {
+      // After a crash the caller cannot tell whether the first copy went out.
+      // A fresh idempotency key must not let it be signed a second time.
+      const clock = new FixedClock();
+      const store = create(clock);
+      await store.init();
+
+      const first = await store.reserveSpend(request({ idempotencyKey: 'a', actionHash: HASH }));
+      expect(first.status).toBe('reserved');
+      if (first.status !== 'reserved') return;
+      await store.updateSpendState(first.record.id, 'submitted', { txHash: '0xabc' });
+
+      const again = await store.reserveSpend(request({ idempotencyKey: 'b', actionHash: HASH }));
+      expect(again.status).toBe('duplicate');
+      if (again.status === 'duplicate') {
+        expect(again.match).toBe('same_action');
+        expect(again.record.id).toBe(first.record.id);
+      }
+      await store.close();
+    });
+
+    it('allows the same action again once the first has settled', async () => {
+      const clock = new FixedClock();
+      const store = create(clock);
+      await store.init();
+
+      const first = await store.reserveSpend(request({ idempotencyKey: 'a', actionHash: HASH }));
+      if (first.status !== 'reserved') throw new Error('setup');
+      await store.updateSpendState(first.record.id, 'confirmed');
+
+      const again = await store.reserveSpend(request({ idempotencyKey: 'b', actionHash: HASH }));
+      expect(again.status).toBe('reserved');
+      await store.close();
+    });
+
+    it('does not treat a different action type with the same hash as a repeat', async () => {
+      // Attached native collateral is reserved under the parent's hash.
+      const clock = new FixedClock();
+      const store = create(clock);
+      await store.init();
+
+      await store.reserveSpend(request({ idempotencyKey: 'a', actionHash: HASH }));
+      const native = await store.reserveSpend(
+        request({
+          idempotencyKey: 'a:native',
+          actionHash: HASH,
+          actionType: 'native_transfer:native',
+        }),
+      );
+      expect(native.status).toBe('reserved');
       await store.close();
     });
 

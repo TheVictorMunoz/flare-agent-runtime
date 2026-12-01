@@ -68,8 +68,11 @@ export interface ReserveSpendRequest {
 
 export type ReserveSpendOutcome =
   | { status: 'reserved'; record: SpendRecord }
-  /** An earlier reservation with this idempotency key is still live. */
-  | { status: 'duplicate'; record: SpendRecord }
+  /**
+   * An earlier reservation is still live: one with this idempotency key, or an
+   * unsettled one (reserved or submitted) for the same action under any key.
+   */
+  | { status: 'duplicate'; record: SpendRecord; match: 'idempotency_key' | 'same_action' }
   | { status: 'limit_exceeded'; reasons: string[]; record: null };
 
 export interface ApprovalRecord {

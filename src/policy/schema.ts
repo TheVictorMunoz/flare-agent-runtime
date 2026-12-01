@@ -9,7 +9,8 @@
  * is omitted. Contracts default to deny, undecodable calldata, failed
  * simulations and private network targets are refused, and gas, XRPL fee and
  * x402 validity windows carry ceilings. But recipients default to allow, and
- * x402, XRPL and FCC are enabled with empty allowlists that mean "any". Those
+ * x402 and XRPL are enabled with empty allowlists that mean "any" (FCC, paused,
+ * is off by default). Those
  * are bounded only by the spending limits, networks and assets the owner
  * writes. Every default is argued in `docs/battle/T2.md`.
  */
@@ -283,14 +284,16 @@ export const policySchema = z
         maxLedgerValidityWindow: 200,
       }),
 
+    // FCC is paused (experimental export only), so it is off unless the owner
+    // turns it on; a paused integration must not read as enabled.
     fcc: z
       .object({
-        enabled: z.boolean().default(true),
+        enabled: z.boolean().default(false),
         allowedExtensions: z.array(z.string().min(1)).default([]),
         allowedDomains: z.array(z.string().min(1)).default([]),
       })
       .strict()
-      .prefault({ enabled: true, allowedExtensions: [], allowedDomains: [] }),
+      .prefault({ enabled: false, allowedExtensions: [], allowedDomains: [] }),
 
     approval: z
       .object({

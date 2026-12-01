@@ -252,10 +252,11 @@ describe('smart accounts: XRP movement is policed', () => {
     const { wallet } = buildHarness(xrplPolicy({ dailyAmountXrp: '15' }));
 
     await wallet.authorize(xrplPayment({ idempotencyKey: 'xrp-1' }));
-    // A second 10 XRP payment would take the day to 20 against a 15 cap.
-    await expect(wallet.authorize(xrplPayment({ idempotencyKey: 'xrp-2' }))).rejects.toThrow(
-      /dailyAmountXrp/,
-    );
+    // A second payment of 9 XRP would take the day to 19 against a 15 cap.
+    // (A different amount: an identical copy is refused as a repeat first.)
+    await expect(
+      wallet.authorize(xrplPayment({ idempotencyKey: 'xrp-2', amountDrops: '9000000' })),
+    ).rejects.toThrow(/dailyAmountXrp/);
   });
 
   it('classifies a Smart Account instruction as cross-chain', async () => {

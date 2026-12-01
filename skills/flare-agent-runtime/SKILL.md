@@ -94,7 +94,7 @@ message text.
 | `SIGNER_UNAVAILABLE` | No key configured for that domain | `ask_owner`. Use the prepare-only path instead. |
 | `X402_RECONCILIATION_REQUIRED` | A payment was signed, outcome unknown | `reconcile`. **Never pay again.** See below. |
 | `PROOFRAILS_TIMEOUT` | Polling budget ran out | `wait`. The receipt is not failed. Poll later. |
-| `RECONCILIATION_REQUIRED` | A value-moving step was interrupted | `reconcile`. Do not repeat it. |
+| `RECONCILIATION_REQUIRED` | A value-moving step was interrupted, or the same action is still open from an earlier attempt | `reconcile`. Do not repeat it. Read `openActions` in `flare_status`, check the listed transaction hash on chain, and tell the owner to run `flare-agent reconcile`. |
 
 ## Paying for things: x402
 
