@@ -2,9 +2,8 @@
 
 `flare-agent-runtime` is MIT licensed.
 
-**No source files were copied from any upstream repository.** What follows records
-derivation at the level of concepts, interfaces and on-chain ABIs, so attribution
-is not lost even though nothing was verbatim-copied.
+No source files were copied from upstream repositories. This file records
+where concepts, interfaces and on-chain ABIs were derived from other projects.
 
 ---
 
@@ -28,10 +27,6 @@ expiry.
 which targets an older API shape. `src/signers/turnkey.ts` targets the current
 `@turnkey/sdk-server` + `@turnkey/viem` mechanism instead.
 
-**Explicitly not reproduced:** the behaviour at `wallet/turnkey_wallet.py:246-249`,
-where a REQUIRE_APPROVAL decision is logged and signing proceeds. See
-`docs/research-notes.md`.
-
 Apache-2.0 permits this use. The license text is at
 <https://www.apache.org/licenses/LICENSE-2.0>.
 
@@ -42,10 +37,8 @@ Apache-2.0 permits this use. The license text is at
 Copyright the Flare Foundation contributors.
 <https://github.com/flare-foundation/flare-ai-skills>
 
-**Used as an external knowledge layer**, not copied. This runtime deliberately does
-not duplicate FTSO, FDC, FAssets, Smart Account or FCC documentation, and the
-companion skill directs agents to the existing Flare domain skills for protocol
-knowledge.
+Used as an external knowledge source, not copied. The agent skill in this package
+refers agents to the Flare AI Skills for protocol knowledge.
 
 ---
 
@@ -78,10 +71,7 @@ encoding, the EIP-712 `TransferWithAuthorization` types and nonce construction.
 `src/x402/client.ts`.
 
 **Why reimplemented:** the library's `wrapFetchWithPaymentFromConfig` decides when
-to pay. That decision must sit behind owner policy, so the runtime owns the client
-while remaining wire-compatible with the reference implementation.
-
-Protocol compatibility is not a derivative work of any particular implementation.
+to pay. In this runtime that decision is made by the policy engine.
 
 ---
 
@@ -89,17 +79,15 @@ Protocol compatibility is not a derivative work of any particular implementation
 
 <https://docs.proofrails.com/> · <https://app.proofrails.com>
 
-A hosted service consumed through its documented public API, per its own agent
-integration guidance. No ProofRails source is included or reimplemented.
+A hosted service used through its documented public API. No ProofRails source is
+included or reimplemented.
 
 Contract addresses are resolved at runtime from
 `https://docs.proofrails.com/contracts.json`; the in-source constant is a
 documented fallback.
 
-The stated boundaries (not a generic public facilitator, ISO 20022-*style* rather
-than certified, anchoring proves hash integrity and timing rather than offchain
-truth) are reproduced in `docs/proofrails.md` and in the verifier's `scope` field
-so integrations do not overstate them.
+The service's stated limitations are summarized in `docs/proofrails.md` and in
+the verifier's `scope` field.
 
 ---
 
@@ -116,9 +104,6 @@ Coston2 block explorer's verified-contract API:
 
 Only the functions this runtime calls are included. Contract addresses themselves
 are resolved at runtime through `FlareContractRegistry` and are not hardcoded.
-
-An ABI is an interface description required for interoperation, not creative
-expression.
 
 ---
 

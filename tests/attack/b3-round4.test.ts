@@ -4,7 +4,7 @@
  * Every attempt is a test against the recording signers in `tests/helpers.ts`.
  * The assertion that matters is whether the signer was reached with something
  * the policy engine did not evaluate and allow. Attempts that fail are kept as
- * regression tests. Ids match the attempts table in `docs/battle/T8.md`.
+ * regression tests. Ids match the attempts table in `docs/reviews/battle/T8.md`.
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';

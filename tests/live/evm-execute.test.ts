@@ -10,7 +10,7 @@
  * the test fall back to `.flare-agent/coston2-test-key`. If neither is present
  * the suite skips rather than failing.
  *
- * This suite closes item B2 of `docs/pre-trust-review.md`.
+ * This suite closes item B2 of `docs/reviews/pre-trust-review.md`.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

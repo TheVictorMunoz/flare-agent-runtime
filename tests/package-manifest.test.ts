@@ -4,7 +4,7 @@
  *
  * Battle test T9 installed the packed tarball on Node 22.5, 22.12, 22.13, 22.23
  * and 24 on Linux and Windows. These pin the defects it found in the manifest
- * itself, so a later edit cannot quietly reintroduce them. See docs/battle/T9.md.
+ * itself, so a later edit cannot quietly reintroduce them. See docs/reviews/battle/T9.md.
  */
 
 import { existsSync, readFileSync } from 'node:fs';

@@ -12,7 +12,7 @@
  * x402 and XRPL are enabled with empty allowlists that mean "any" (FCC, paused,
  * is off by default). Those
  * are bounded only by the spending limits, networks and assets the owner
- * writes. Every default is argued in `docs/battle/T2.md`.
+ * writes. Every default is argued in `docs/reviews/battle/T2.md`.
  */
 
 import { z } from 'zod';

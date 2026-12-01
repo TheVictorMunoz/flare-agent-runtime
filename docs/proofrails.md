@@ -1,51 +1,59 @@
 # ProofRails
 
-Optional. The runtime works fully without it. When enabled, it connects x402
-payments to receipts and evidence automatically.
+ProofRails produces receipts and signed evidence bundles for payments, and
+anchors the bundle hash on Flare. The integration is optional.
 
-Everything here was checked against the live machine-readable documentation on
-**2026-08-10**: `llms.txt`, `llms-full.txt`, `.well-known/proofrails.json`,
-`contracts.json` and `capabilities.json`. `app.proofrails.com/openapi.json` was
-returning HTTP 502 at the time, so route names come from the documented API
-reference rather than from the deployed spec. The docs are explicit that an agent
-should fetch the OpenAPI and require the intended operation to exist before
-relying on it. Do that in production.
+When enabled, the runtime records ProofRails receipt metadata returned with an
+x402 settlement, polls receipts, and verifies evidence bundles.
 
-## What it produces
+## Configuration
 
-A payment plus a delivered resource become a receipt, an ISO 20022-style artifact
-set, a signed evidence bundle, and an on-chain hash commitment.
+```bash
+export PROOFRAILS_API_KEY=…    # required only for write routes
+```
 
-## Routes used
+```ts
+const runtime = await createFlareAgentRuntime({
+  network: 'coston2',
+  policy: './agent-policy.yaml',
+  proofrails: { enabled: true },
+});
+```
+
+```bash
+npx flare-agent proofrails receipt <id>
+npx flare-agent proofrails wait <id>
+npx flare-agent proofrails verify <id>
+```
+
+Keep API keys on a server or in a secret manager, not in browser code or a
+prompt.
+
+## Routes
 
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /v1/health` | none | Service health |
-| `POST /v1/iso/record-tip` | `X-API-Key` | Record a payment that already occurred |
+| `POST /v1/iso/record-tip` | `X-API-Key` | Record a payment made outside x402 |
 | `GET /v1/iso/receipts/{rid}` | none | Receipt state |
 | `GET /v1/iso/messages/{rid}` | none | Generated artifacts |
 | `GET /v1/iso/events/{rid}` | none | Receipt event history |
 | `GET /v1/anchors/{rid}` | none | Anchor records |
 | `POST /v1/iso/verify` | none | Hosted verification |
 
-Write and project-scoped routes need a project key. Receipt lookup, artifact
-download and verification are public, so a receipt can be checked without handing
-over a project credential.
+Receipt lookup, artifact download and verification do not need a key.
 
-Keep API keys on a server or in a secret manager. Not in browser JavaScript, and
-not in a prompt.
-
-## The state machine
+## Receipt states
 
 ```
-pending          continue polling
-awaiting_anchor  continue polling
+pending          keep polling
+awaiting_anchor  keep polling
 anchored         complete
 failed           stop and escalate
 ```
 
-A hosted receipt is complete **only** at `anchored`, when its current
-`bundle_hash` matches the `EvidenceAnchored` event in `flare_txid`.
+A receipt is complete only when it is `anchored` and its `bundle_hash` matches
+the `EvidenceAnchored` event in `flare_txid`. Anchoring can take several minutes.
 
 ```ts
 const receipt = await runtime.proofrails.waitForReceipt(receiptId, {
@@ -54,58 +62,46 @@ const receipt = await runtime.proofrails.waitForReceipt(receiptId, {
 });
 ```
 
-Bounded exponential backoff. There is no `/status` route and the runtime does not
-invent one.
+Polling uses bounded exponential backoff. A timeout raises
+`ProofRailsTimeoutError` with `recommendedNextAction: 'wait'`; the receipt may
+still complete.
 
-**A polling timeout is not a failure.** It returns `ProofRailsTimeoutError` with
-`recommendedNextAction: 'wait'`. The receipt is still processing. Nothing about a
-slow receipt justifies another payment, and the error message says so.
+## Link from x402
 
-## Automatic connection from x402
+When the `PAYMENT-RESPONSE` header of an x402 settlement includes a receipt
+reference, `runtime.x402.fetch()` stores:
 
-When `runtime.x402.fetch()` sees receipt metadata in the `PAYMENT-RESPONSE`
-header, it persists:
-
-- payment transaction hash
-- EIP-3009 authorization nonce
-- receipt id
-- receipt URL
-- verifier URL
-- business reference
-- processing state
-
-The nonce is the replay-protection key, and it is written **before** the signed
-request leaves the process, which is what makes a lost response reconcilable.
-
-## Deduplication and retries
+- the payment transaction hash;
+- the EIP-3009 authorization nonce;
+- the receipt ID, receipt URL and verifier URL;
+- the business reference;
+- the processing state.
 
 ProofRails deduplicates on `(chain, tip_tx_hash)` and on `reference`. A retry
-that reuses the original values returns the original receipt rather than creating
-a second one. Choose references that are unique within your workflow, and reuse
-them on retry.
+with the same values returns the original receipt.
 
-## Verification
+## Evidence verification
 
 ```ts
 const verification = await runtime.verifyEvidence(receiptId);
 ```
 
-The runtime performs each check itself rather than trusting a single boolean:
+The runtime performs each check itself:
 
-| Check | What it establishes |
+| Check | Establishes |
 |---|---|
 | `receipt_retrieved` | The receipt exists and its state was read |
-| `receipt_anchored` | Status is `anchored`; anything else is incomplete |
-| `bundle_downloaded` | The served `evidence.zip` was fetched |
-| `bundle_hash_matches_receipt` | SHA-256 of the served ZIP equals the reported `bundle_hash` |
-| `manifest_inventory` | Every file in `manifest.json` matches the archive by hash and byte size |
-| `manifest_signature` | `manifest.sig` verifies against `public_key.pem` under Ed25519 |
-| `onchain_anchor` | An `EvidenceAnchored` event in `flare_txid` committed that same hash |
+| `receipt_anchored` | The status is `anchored` |
+| `bundle_downloaded` | The `evidence.zip` was downloaded |
+| `bundle_hash_matches_receipt` | The SHA-256 of the ZIP equals the receipt's `bundle_hash` |
+| `manifest_inventory` | Every file listed in `manifest.json` matches the archive by hash and size |
+| `manifest_signature` | `manifest.sig` verifies against `public_key.pem` (Ed25519) |
+| `onchain_anchor` | An `EvidenceAnchored` event in `flare_txid` committed the same hash |
 
-Each is `pass`, `fail` or **`skipped`**. A skipped check never counts toward a
-pass, and all four substantive checks must actually pass for `verified: true`.
+Each check is `pass`, `fail` or `skipped`. `verified` is true only if the
+substantive checks pass; a skipped check does not count as a pass.
 
-The result carries an explicit `scope`:
+The result includes a `scope` statement:
 
 > A passing result establishes that the served `evidence.zip` hashes to the value
 > the receipt reports, that the manifest inventory matches the archive bytes, that
@@ -115,19 +111,18 @@ The result carries an explicit `scope`:
 > authorised, or that the record satisfies any accounting, tax or regulatory
 > requirement.
 
-Report that qualification to users. "Verified" on its own overstates it.
+Include this qualification when reporting a result to users.
 
-The ZIP is read in-tree (`src/proofrails/zip.ts`) rather than through an archive
-dependency: a security-sensitive package should not grow its attack surface to
-open a file.
+The ZIP reader is implemented in `src/proofrails/zip.ts`, with limits on size
+and entry count. Archives that exceed them raise `ZipLimitExceededError`.
 
 ## Contracts
 
-Resolved at runtime from `https://docs.proofrails.com/contracts.json`. The
-constant in the source is only a fallback and the verifier reports which source
-was used.
+Contract addresses are read at runtime from
+`https://docs.proofrails.com/contracts.json`. The constants in the source are a
+fallback, and the verifier reports which source it used.
 
-As published on 2026-08-10, Flare mainnet (chain 14):
+Flare mainnet (chain 14), as published:
 
 | | |
 |---|---|
@@ -141,159 +136,69 @@ function anchorEvidence(bytes32 bundleHash) external;
 event EvidenceAnchored(bytes32 bundleHash, address indexed sender, uint256 ts);
 ```
 
-## The hosted x402 path spends real money
+## Hosted x402 endpoints
 
 | Property | Value |
 |---|---|
 | Network | Flare mainnet, `eip155:14` |
 | Asset | USD₮0, 6 decimals |
-| Validated amount | `1000` base units = 0.001 USD₮0 |
+| Amount | `1000` base units (0.001 USD₮0) |
 | Scheme | `exact`, EIP-3009 `TransferWithAuthorization` |
-| Settlement | Server-submitted through `X402Facilitator` |
+| Settlement | Submitted by the server through `X402Facilitator` |
 
-A successful hosted request is an irreversible settlement of real value.
+A successful request is a settled payment and cannot be reversed. The
+development signer refuses chain 14 unless `FLARE_AGENT_ALLOW_MAINNET=true`.
 
-This runtime validates every field before signing, and the development signer
-refuses chain 14 unless `FLARE_AGENT_ALLOW_MAINNET=true`. Both guards exist so
-that spending real money is a deliberate act.
+## Wire format details
 
-## What the hosted service actually sends
+Observed on Flare mainnet and handled by the runtime:
 
-Verified against Flare mainnet on 2026-11-03 (`tests/live/x402-mainnet.test.ts`,
-7/7, receipt `cd7361e1-843c-47fa-8ad9-0c5761fe0bb8`). Three wire details differ
-from what the documentation suggests, and the runtime accepts each:
-
-| Field | Sent as | Handling |
+| Item | Behaviour | Handling |
 |---|---|---|
-| Receipt reference in `PAYMENT-RESPONSE` | `receipt_id`, `receipt_url`, `verify_url` (snake_case) | Read alongside camelCase and `extra`; non-strings ignored |
-| `flare_txid` on the receipt | 64 hex characters, no `0x` | Normalized; anything that is not a hash fails without a chain call |
-| `public_key.pem` in the bundle | Bare 32-byte key, base64, under `BEGIN ED25519 PUBLIC KEY` | Wrapped as SPKI; a key that is not Ed25519 is refused |
+| Authorization signature | The facilitator reverts with `ECRecover: invalid signature 'v' value` if only the packed `signature` is sent | `v`, `r` and `s` are also sent inside the authorization object. Set `signatureComponents: 'omit'` on `X402Client` to send the reference shape only |
+| Receipt reference in `PAYMENT-RESPONSE` | Sent as `receipt_id`, `receipt_url`, `verify_url` (snake_case) | Read alongside camelCase names and `extra` |
+| `flare_txid` | 64 hex characters without `0x` | Normalized; a value that is not a hash fails without a chain call |
+| `public_key.pem` | A bare 32-byte key, base64, under `BEGIN ED25519 PUBLIC KEY` | Wrapped as SPKI; a key that is not Ed25519 is refused |
+| Artifact URLs | Returned as paths (`/files/{rid}/evidence.zip`) | Resolved against the API base URL by `resolveArtifactUrl` |
 
-Before 2026-10-22 the service sent no receipt reference at all, which is why the
-2026-08-10 mainnet run verified the payment but no evidence.
-
-## Boundaries ProofRails states about itself
-
-Reproduced because integrations should not overstate them:
-
-- ProofRails runs a facilitator for **its own** payment-gated APIs. It is **not** a
-  generic public facilitator for unrelated merchant APIs.
-- The artifacts are ISO 20022-**style**. There is no certification or institutional
-  conformance claim.
-- Anchoring proves integrity and timing of a committed hash. It does **not** prove
-  offchain truth or legal sufficiency.
-- Base USDC and native FLR adapters are experimental and not equivalent to the
-  validated hosted Flare path.
-- Automatic payment retry after signing or after an uncertain settlement outcome
-  is explicitly warned against.
-
-That last one is a design constraint this runtime implements rather than merely
-documents. See `docs/threat-model.md` §7.
-
-## Configuration
-
-```bash
-export PROOFRAILS_API_KEY=…    # only needed for write routes
-```
-
-```ts
-const runtime = await createFlareAgentRuntime({
-  network: 'coston2',
-  policy: './agent-policy.yaml',
-  proofrails: { enabled: true },
-});
-```
-
-```bash
-npm run cli -- proofrails receipt <id>
-npm run cli -- proofrails wait <id>
-npm run cli -- proofrails verify <id>
-```
-
-## Local development
-
-ProofRails documents a local Docker stack (API, database, Redis, worker) with a
-mock boundary, for development without hosted credentials or real value. See
-`https://docs.proofrails.com/guides/local-development`.
-
-## Interoperability findings from a live mainnet run
-
-Both of these were found on 2026-08-10 by paying for real. Neither could have been
-found against a mock.
-
-### The facilitator needs split signature components
-
-The x402 v2 reference client sends a packed 65-byte `signature` and nothing else.
-Sending that alone makes the ProofRails facilitator revert:
-
-```
-settlement_failed:contract_revert:
-  ("execution reverted: ECRecover: invalid signature 'v' value", ...)
-```
-
-The signature itself is correct. Verified against the chain: the EIP-712 domain
-separator computed from the challenge's advertised domain (`USD₮0`, version `1`,
-chain 14, verifyingContract = the token) equals the on-chain
-`USDT0.DOMAIN_SEPARATOR()` exactly, and the signature recovers to the payer with
-`v = 28`.
-
-Settlement succeeds once `v`, `r` and `s` are included **inside the authorization
-object**, alongside the packed signature:
+Example authorization sent by the runtime:
 
 ```jsonc
 {
   "x402Version": 2,
   "resource": { "url": "/premium_fx_lookup" },
-  "accepted": { /* the challenge option */ },
+  "accepted": { /* the selected challenge option */ },
   "payload": {
     "authorization": {
       "from": "0x…", "to": "0x…", "value": "1000",
       "validAfter": "0", "validBefore": "…", "nonce": "0x…",
-      "v": 28, "r": "0x…", "s": "0x…"      // required by ProofRails
+      "v": 28, "r": "0x…", "s": "0x…"
     },
-    "signature": "0x…"                      // the standard packed field
+    "signature": "0x…"
   }
 }
 ```
 
-This runtime sends both by default. The components are derived from the
-signature, so they add no information a recipient could not compute. Set
-`signatureComponents: 'omit'` on `X402Client` to send the strict reference shape.
+## Service scope
 
-### Artifact URLs come back relative, not absolute
+As stated by ProofRails:
 
-The documentation shows `bundle_url` as
-`https://app.proofrails.com/files/{receipt_id}/evidence.zip`. The deployed API
-returns `/files/{receipt_id}/evidence.zip`, a path. Passing that to `fetch`
-throws, so any verifier that assumes the documented shape fails on every real
-receipt. `resolveArtifactUrl` resolves either form against the API base.
+- The facilitator settles payments for ProofRails' own APIs. It is not a
+  general-purpose facilitator for other merchants.
+- Artifacts are ISO 20022-style, without a certification claim.
+- Anchoring proves the integrity and time of a hash, not the truth or legal
+  sufficiency of its content.
+- Base USDC and native FLR adapters are experimental.
+- Automatic retry after signing or after an uncertain settlement is not
+  supported.
 
-### Receipts may stay pending for a long time
+## Testing
 
-A receipt created on 2026-08-10 for a confirmed mainnet settlement was still
-`pending` after 20 minutes, with no bundle hash, no anchor transaction and an
-empty anchor list. `/v1/iso/events/{rid}` timed out. Treat `anchored` as
-eventual, not prompt, and do not interpret a long `pending` as failure; the
-runtime's polling deliberately reports a timeout as `wait`.
+`tests/live/x402-mainnet.test.ts` pays 0.001 USD₮0 per run and covers the
+complete cycle: payment, receipt polling to `anchored`, and verification of all
+seven checks. `tests/live/proofrails.test.ts` covers health, contract
+resolution and verification of an existing receipt (`PROOFRAILS_RECEIPT_ID`)
+without paying.
 
-### The deployed endpoint returns no receipt reference
-
-Documentation states the `PAYMENT-RESPONSE` header carries a receipt reference,
-and the client example reads `payment.receiptId`. The deployed service returned:
-
-```json
-{ "success": true, "transaction": "0x…", "network": "eip155:14", "payer": "0x…" }
-```
-
-No `receiptId`, `receiptUrl` or `verifierUrl`. The runtime treats all three as
-optional and records the payment regardless, but the automatic
-payment-to-evidence linkage cannot happen without one. To attach evidence today,
-register the payment explicitly with `POST /v1/iso/record-tip`, which needs a
-project API key.
-
-## Not live-tested here
-
-The opt-in suite (`LIVE_PROOFRAILS_TESTS=true`) covers health and contract-registry
-resolution, and verifies a receipt when `PROOFRAILS_RECEIPT_ID` names one. It does
-**not** make a payment, because the hosted path spends real USD₮0. The full
-payment-to-anchor cycle was exercised only against mocks in this build.
+For development without hosted credentials, ProofRails documents a local Docker
+stack: <https://docs.proofrails.com/guides/local-development>.

@@ -1,7 +1,7 @@
 /**
  * Regression tests for the B3 adversarial findings.
  *
- * Each `describe` corresponds to one finding in `docs/b3-findings.md`. Written
+ * Each `describe` corresponds to one finding in `docs/reviews/b3-findings.md`. Written
  * failing first, then fixed. The originals in `b3-boundary.test.ts` are the
  * proof-of-concept exploits; these are the inverted assertions that keep them
  * closed.

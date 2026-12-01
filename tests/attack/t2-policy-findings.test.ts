@@ -4,7 +4,7 @@
  * Each block reproduces one counterexample the fuzzer in
  * `tests/policy-fuzz.test.ts` or the hand review of `src/policy/schema.ts`
  * produced: a policy document whose plain reading forbids an action that the
- * wallet nonetheless granted. Write-ups are in `docs/battle/T2.md`.
+ * wallet nonetheless granted. Write-ups are in `docs/reviews/battle/T2.md`.
  */
 
 import { describe, expect, it, vi } from 'vitest';

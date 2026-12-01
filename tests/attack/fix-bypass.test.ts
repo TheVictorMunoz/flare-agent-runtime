@@ -3,7 +3,7 @@
  *
  * The audit's findings were fixed and each got a regression. That proves the
  * recorded proof of concept stops working; it does not prove the fix has no
- * hole of its own. The B3 history in `docs/b3-findings.md` is the argument for
+ * hole of its own. The B3 history in `docs/reviews/b3-findings.md` is the argument for
  * writing this file: FLARE-RT-002 was *introduced* by the fix for B3-01, and
  * FLARE-RT-001 sat in the same method B3-04 had already been repaired in.
  *
