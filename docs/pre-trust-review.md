@@ -141,7 +141,7 @@ was tested only within a single process.
 exactly $100 in 20 of 20 runs, `busy_timeout` fails cleanly under a held lock,
 and `SIGKILL` mid-reservation leaves no torn row. The run also found that a
 process opening the store under contention silently fell back to the in-memory
-store (F1). That is fixed in `843e7d3`: an open or init error now throws.
+store (F1). That is fixed in `195d8ee`: an open or init error now throws.
 
 ### B5. Policy schema fuzzing: CLOSED by battle test T2
 

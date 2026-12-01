@@ -52,7 +52,7 @@ commit. Rows marked "live" need network and are opt-in.
 | XRPL testnet signed execution | **YES** | `LIVE_XRPL_EXECUTE_TESTS=true`, 6/6. Self-funded from the faucet; moves only worthless testnet XRP |
 | Flare mainnet read-only matrix | **YES** | `LIVE_FLARE_MAINNET_READ_TESTS=true`, 7/7. Chain id, registry, deployed bytecode, three FTSO feeds with bounded age |
 | x402 conformance, no value | **YES** | `tests/x402-conformance.test.ts`, cross-validated against `@x402/core@2.22.0` schemas |
-| Coston2 signed execution | **YES** | Re-run 2026-10-04 on `025dbde` with the repository's Coston2 test key: 8/8 (`LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live`). The earlier NO was stale; `pre-trust-review.md` had it right (battle test T3) |
+| Coston2 signed execution | **YES** | Re-run 2026-10-04 on `c623dca` with the repository's Coston2 test key: 8/8 (`LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live`). The earlier NO was stale; `pre-trust-review.md` had it right (battle test T3) |
 | Flare mainnet value test | **YES** | 2026-11-03: x402 payment through ProofRails with receipt verified on all seven checks, and signed native, `WNat.deposit()` and ERC-20 transfers confirmed on chain (`tests/live/x402-mainnet.test.ts`, `tests/live/flare-mainnet-execute.test.ts`). XRPL mainnet execution is still untested |
 
 ## Claims and documentation

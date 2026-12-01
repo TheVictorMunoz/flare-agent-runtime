@@ -293,7 +293,7 @@ broadcasts on Coston2 and real XRPL testnet payments both still complete.
 ## Residual findings: production readiness audit, 2026-08-16
 
 The further review the section above called for was run as a production
-readiness audit against SHA `9ba4841`. Its verdict was **NOT READY TO ANNOUNCE**
+readiness audit against SHA `d7658e3`. Its verdict was **NOT READY TO ANNOUNCE**
 and it found five defects the B3 rounds had not, each with a recorded
 deterministic proof of concept. All five are now closed, each driven by a
 regression observed failing first.
