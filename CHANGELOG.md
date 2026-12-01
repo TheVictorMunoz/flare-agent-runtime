@@ -94,6 +94,10 @@ upgrading; nothing else in a release can widen your agent's authority.
 
 ### Fixed
 
+- **cross-spawn 7.1.2** (lockfile pin, through `@modelcontextprotocol/sdk` and
+  eslint). Clears GHSA-ghv9-86vm-4v8m (critical, published 2026-12-01) and
+  GHSA-w3gc-668g-rf8f (high): command injection on Windows when spawning batch
+  files.
 - **A failure before signing no longer leaves a hold that needs an owner.** An
   EVM or XRPL execution that threw was always recorded as
   `needs_reconciliation`, even when nothing had been signed (a failed gas
