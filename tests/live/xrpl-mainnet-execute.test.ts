@@ -11,8 +11,8 @@
  *                                goes back
  *   XRPL_MAINNET_DESTINATION_TAG optional, for an exchange deposit address
  *
- * One run sends 0.2 XRP plus fees. The sender needs its 1 XRP base reserve
- * (current reserve, checked from the ledger) plus 0.5 XRP of headroom.
+ * One run sends 0.2 XRP plus fees. The sender needs the base reserve (read
+ * from the ledger, 1 XRP today) plus 0.25 XRP, so 1.25 XRP at current rates.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -74,7 +74,12 @@ suite('live: XRPL mainnet signed execution (SPENDS REAL XRP)', () => {
     await ledger.connect();
     const held = await balance(sender.address);
     console.log(`  sender ${sender.address} holds ${Number(held) / 1e6} XRP`);
-    if (held < 1_500_000n) throw new Error(`Sender needs at least 1.5 XRP; holds ${held} drops`);
+    const info = await ledger.request({ command: 'server_info' });
+    const reserveXrp = info.result.info.validated_ledger?.reserve_base_xrp;
+    if (reserveXrp === undefined) throw new Error('Ledger did not report its base reserve');
+    // Two 0.1 XRP payments plus fees, with room to spare, above the reserve.
+    const needed = BigInt(Math.round(reserveXrp * 1e6)) + 250_000n;
+    if (held < needed) throw new Error(`Sender needs at least ${needed} drops; holds ${held}`);
     // Paying an unactivated account needs the full reserve; refuse up front.
     await balance(destination as string);
 
