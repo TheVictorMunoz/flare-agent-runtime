@@ -318,6 +318,32 @@ describe('proofrails: evidence verification reports what it checked', () => {
     expect(result.scope).toMatch(/does not establish/i);
   });
 
+  it.each([
+    ['another host', 'http://169.254.169.254/latest/meta-data'],
+    ['a different port', 'https://app.proofrails.com:8443/files/x/evidence.zip'],
+    ['plain http', 'http://app.proofrails.com/files/x/evidence.zip'],
+  ])('refuses a bundle_url on %s and never fetches it', async (_label, bundleUrl) => {
+    const { zip, hash } = buildSignedBundle();
+    const fetchImpl = vi.fn(async (url: string) =>
+      String(url).includes('/v1/iso/receipts/')
+        ? json({ id: RECEIPT_ID, status: 'anchored', bundle_hash: hash, bundle_url: bundleUrl })
+        : new Response(zip, { status: 200 }),
+    );
+    const { client } = buildClient(fetchImpl as unknown as typeof fetch);
+    const verifier = new EvidenceVerifier(client, {
+      skipOnchain: true,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const result = await verifier.verifyReceipt(RECEIPT_ID);
+    const download = result.checks.find((check) => check.name === 'bundle_downloaded');
+
+    expect(download?.result).toBe('fail');
+    expect(download?.detail).toMatch(/not on the ProofRails API origin/);
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).not.toContain(bundleUrl);
+    expect(result.verified).toBe(false);
+  });
+
   describe('public_key.pem as the hosted service writes it', () => {
     async function signatureCheck(options: Parameters<typeof buildSignedBundle>[0]) {
       const { zip, hash } = buildSignedBundle(options);

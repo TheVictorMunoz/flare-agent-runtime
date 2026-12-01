@@ -85,6 +85,9 @@ Rules that apply regardless of `recipients.default`:
 
 ### Security
 
+- Evidence verification downloads `bundle_url` only from the ProofRails API
+  origin and does not follow redirects. A receipt could previously direct the
+  verifier to any absolute URL.
 - `ws` is overridden to 8.23.1 in this repository's lockfile to fix
   GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong responses).
   `viem` up to 2.58.8 pins `ws` 8.21.0, so an npm `overrides` entry in this

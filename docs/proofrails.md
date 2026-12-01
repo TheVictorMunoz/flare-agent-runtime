@@ -113,8 +113,11 @@ The result includes a `scope` statement:
 
 Include this qualification when reporting a result to users.
 
-The ZIP reader is implemented in `src/proofrails/zip.ts`, with limits on size
-and entry count. Archives that exceed them raise `ZipLimitExceededError`.
+The bundle is downloaded only if `bundle_url` is on the ProofRails API origin
+(scheme, host and port), and redirects are not followed; otherwise
+`bundle_downloaded` fails. The ZIP reader is implemented in
+`src/proofrails/zip.ts`, with limits on size and entry count. Archives that
+exceed them raise `ZipLimitExceededError`.
 
 ## Contracts
 

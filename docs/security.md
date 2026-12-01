@@ -164,9 +164,9 @@ Requests made by the x402 client go through `guardedFetch`, configured by the
 
 The host is resolved for the check and again by the connection, so a DNS
 rebinding attack within a single request is not prevented. Setting
-`http.allowedHosts` reduces this exposure. The ProofRails client is not subject to these
-rules: it calls its configured base URL, and evidence verification downloads the
-bundle URL that the receipt reports, which may be absolute.
+`http.allowedHosts` reduces this exposure. The ProofRails client calls only its configured
+base URL. Evidence verification downloads the bundle only from the same origin as
+that URL and does not follow redirects.
 
 ## Token names in x402 challenges
 
