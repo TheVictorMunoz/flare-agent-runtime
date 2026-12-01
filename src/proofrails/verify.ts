@@ -171,6 +171,15 @@ export function resolveArtifactUrl(url: string, baseUrl: string): string {
     : new URL(url, `${baseUrl.replace(/\/+$/, '')}/`).toString();
 }
 
+/** True when `url` has the same scheme, host and port as `baseUrl`. */
+export function sameOrigin(url: string, baseUrl: string): boolean {
+  try {
+    return new URL(url).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 export class EvidenceVerifier {
   constructor(
     private readonly proofrails: ProofRailsClient,
@@ -285,9 +294,20 @@ export class EvidenceVerifier {
         result: 'skipped',
         detail: 'Receipt did not include a bundle_url',
       });
+    } else if (!sameOrigin(bundleUrl, this.proofrails.baseUrl)) {
+      // The receipt is remote data. Fetching an arbitrary absolute URL from it
+      // would let the service (or anyone who controls its responses) point the
+      // verifier at an internal address, so only the API origin is accepted.
+      checks.push({
+        name: 'bundle_downloaded',
+        result: 'fail',
+        detail: `Refusing to download the evidence bundle from ${bundleUrl}: it is not on the ProofRails API origin ${new URL(this.proofrails.baseUrl).origin}`,
+      });
     } else {
       try {
+        // A redirect could leave the API origin, so none is followed.
         const response = await this.fetchImpl(bundleUrl, {
+          redirect: 'error',
           signal: AbortSignal.timeout(this.bundleTimeoutMs),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
