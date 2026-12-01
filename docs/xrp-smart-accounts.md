@@ -1,24 +1,20 @@
 # XRP, Smart Accounts and FAssets
 
-## What is verified and what is not
+Contract behaviour described here was read from the verified contracts deployed
+on Coston2, through `FlareContractRegistry` and the explorer's verified ABIs.
+Addresses are resolved at runtime.
 
-Everything in this document that describes contract behaviour was read from the
-**deployed, verified contracts on Coston2 on 2026-08-10**, through
-`FlareContractRegistry` and the block explorer's verified ABIs. Addresses are
-resolved at runtime and are not hardcoded.
+Tested end to end on Coston2 and the XRPL testnet (see
+[`verification.md`](verification.md)):
 
-Exercised end to end on Coston2 and the XRPL testnet:
+- FXRP minting through the Core Vault, with transactions built by the Flare MCP
+  server.
+- FXRP minting through collateral reservation.
+- An `0xFF` Smart Account instruction executed through FAssets direct minting.
+  The memo encoder matches `@flarenetwork/smart-accounts-encoder` byte for byte.
 
-- **FXRP mint, 2026-10-04.** One lot reserved, paid on XRPL and received as
-  FXRP (`tests/live/fassets-mint.test.ts`).
-- **`0xFF` Smart Account instruction, 2026-10-05.** Executed through FAssets
-  direct minting (`tests/live/smart-account-memo.test.ts`). The memo layout and
-  hash preimage were confirmed by the Flare contract authors on 2026-10-02 and
-  again from the deployed `MemoInstructionsFacet` source. The encoders are
-  checked byte for byte against `@flarenetwork/smart-accounts-encoder`.
-
-Not exercised: the `0xFE` variant, which needs an executor to deliver the
-operation bytes, and FXRP redemption.
+Not tested live: `0xFE` instructions (they require an executor to deliver the
+operation bytes) and FXRP redemption.
 
 ### How a memo instruction reaches the account
 
@@ -75,8 +71,8 @@ npm run cli -- smart-account lookup rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh
 On Coston2 the registered provider wallet is currently
 `rEyj8nsHLdgt79KJWzXR5BgF7ZbaohbXwq`. Set
 `xrpl.requireSmartAccountDestination: true` and policy will refuse any XRPL
-destination that is not on the on-chain list. If the list cannot be read, the rule
-**fails closed**.
+destination that is not on the on-chain list. If the list cannot be read, the
+payment is denied.
 
 ### Memo opcodes
 
@@ -112,9 +108,9 @@ const memo = encodeInstructionMemo({
 ```
 
 The hash is `keccak256` over `abi.encode(op)` with the struct encoded as one
-tuple, `signature` included. It is not the ERC-4337 `userOpHash`. The Flare
-contract authors confirmed this on 2026-10-02 and reproduced the test vector in
-`tests/smart-accounts.test.ts`.
+tuple, `signature` included. It is not the ERC-4337 `userOpHash`. The test
+vector in `tests/smart-accounts.test.ts` was confirmed with the Flare contract
+authors.
 
 ### Roles this SDK does not perform
 
@@ -124,14 +120,13 @@ contract authors confirmed this on 2026-10-02 and reproduced the test vector in
 - **Executor**: for direct minting, observes and calls
   `AssetManager.executeDirectMinting`, taking a fee from the minted FXRP.
 
-These are separate infrastructure. The runtime prepares and evaluates; it does not
-pretend to run them, and `getExecutor` is surfaced so a caller can see which
-executor is configured.
+These are separate services. The runtime prepares and evaluates operations;
+`getExecutor` returns the executor configured for an account.
 
 ## FAssets / FXRP
 
-Registry name `AssetManagerFXRP`, also an EIP-2535 diamond. Verified live on
-Coston2 on 2026-08-10:
+Registry name `AssetManagerFXRP`, also an EIP-2535 diamond. Values read on
+Coston2 (subject to governance changes):
 
 | | Coston2 |
 |---|---|
@@ -139,6 +134,26 @@ Coston2 on 2026-08-10:
 | `assetMintingDecimals()` | `6` |
 | `fAsset()` | `0x0b6A3645c240605887a5532109323A3E12273dc7` |
 | `collateralReservationFee(1)` | ≈ `1.7 FLR` (varies with price) |
+
+### Core Vault minting
+
+Minting through the Core Vault is a single XRP payment to the Core Vault address
+with a memo that names the Flare recipient; no collateral reservation is
+needed. An executor completes the mint on Flare.
+
+```ts
+const mint = await runtime.fassets.prepareDirectMintingPayment({
+  account: 'r…',
+  amountDrops: '10200000',    // gross; minting and executor fees are deducted
+  recipient: '0x…',           // must be this wallet or in recipients.allow
+});
+await runtime.execute(mint);
+```
+
+The runtime decodes the memo, checks the recipient against policy, and checks
+that the destination is the Core Vault address read from the chain. The Flare
+MCP server's `fassets_prepare_minting_payment` returns an equivalent `payment`
+with current fees, which `xrpl_execute_payment` accepts.
 
 ### API used, from verified facet ABIs
 
@@ -189,10 +204,9 @@ Workflow
 Each value-moving step gets a stable idempotency key from
 `(workflowId, index, name)`, identical across restarts.
 
-**The property that matters:** a value-moving step that fails or is interrupted
-stays `running`, not `failed`, and the workflow moves to `needs_reconciliation`.
-The runtime does not know whether the XRP left the account, and only a
-reconciliation may conclude that it did not.
+A value-moving step that fails or is interrupted stays `running`, not
+`failed`, and the workflow moves to `needs_reconciliation`, because the runtime
+cannot tell whether the XRP payment was made.
 
 ```ts
 await engine.run(definition, workflowId);   // throws ReconciliationRequiredError
@@ -227,12 +241,12 @@ await runtime.workflows.resolveStep(workflowId, 0, {
 });
 ```
 
-Returning `undefined` from `reconcile` means "still unknown", which halts the
-workflow rather than guessing.
+Returning `undefined` from `reconcile` means the outcome is still unknown, and
+the workflow stays halted.
 
 ## Prepare-only mode
 
-The whole XRP path works with **no XRPL signer at all**:
+The XRPL path works without an XRPL signer:
 
 ```ts
 const prepared = await runtime.prepareXrplPayment(instruction);
@@ -241,16 +255,15 @@ const prepared = await runtime.prepareXrplPayment(instruction);
 // prepared.autofilled  -> false when the account is unfunded
 ```
 
-That covers the common case of "agent prepares, human or external wallet signs".
-An unfunded account cannot be autofilled with `Sequence`, `Fee` and
-`LastLedgerSequence`; the transaction is still returned so the caller can inspect
-exactly what would be signed, with `autofilled: false`, and `signAndSubmit`
-refuses it.
+This supports flows where the agent prepares a payment and a person or an
+external wallet signs it. For an unfunded account, `Sequence`, `Fee` and
+`LastLedgerSequence` cannot be filled in; the transaction is returned with
+`autofilled: false` for inspection, and `signAndSubmit` refuses it.
 
 With a signer configured, the same action goes through `runtime.execute`, which
-runs policy **first**.
+evaluates policy before signing.
 
-An XRPL seed is never exposed to a model, returned from a tool, or logged.
+The XRPL seed is not returned by any tool or written to logs.
 
 ## Policy for XRP
 
@@ -286,7 +299,8 @@ contracts:
         - "executeMinting((bytes32,bytes,bytes),uint256)"
 ```
 
-An action spanning XRPL and Flare gets **no** exemption from wallet policy.
+Actions that span XRPL and Flare are subject to the same policy as any other
+action.
 
 ## Running the example
 
@@ -297,12 +311,12 @@ npm run example:xrp
 Live Coston2 and XRPL testnet reads, prepare-only, nothing signed. With
 `FLARE_AGENT_XRPL_SEED` set and `--submit`, it signs and submits, after policy.
 
-## Known gaps
+## Limitations
 
-- **FDC proof generation is not performed.** `prepareExecuteMinting` builds the
-  call; obtaining the attestation is a round trip this runtime does not do for you.
-- **Executor and operator roles are not implemented**, by design.
-- **Redemption preparation is implemented; the redemption *lifecycle* is not
-  tracked**, because completion depends on agent behaviour on the XRPL side.
-- **No live executor has accepted a memo from this runtime yet.** The layout and
-  preimage are confirmed by the contract authors and match Flare's encoder.
+- **No FDC proof generation.** `prepareExecuteMinting` builds the call; the
+  attestation proof must come from the Flare MCP server or the caller. A Core
+  Vault mint does not need one unless the minter executes it.
+- **Executor and operator roles are not implemented.**
+- **Redemption is prepared but its lifecycle is not tracked**, because
+  completion depends on the FAssets agent's XRPL payment.
+- **`0xFE` instructions have not been executed by a live executor.**

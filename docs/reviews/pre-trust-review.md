@@ -5,9 +5,9 @@ author, and the security properties in `docs/security.md` and
 `docs/threat-model.md` start as that author's assessment of their own design.
 
 Since then it has been through two rounds of adversarial review and a
-production-readiness audit of the signer boundary (`docs/b3-findings.md`), a
-nine-task battle test (`docs/battle-test-findings.md`, per-task reports in
-`docs/battle/`), and live runs on Coston2, XRPL testnet and Flare mainnet. Each
+production-readiness audit of the signer boundary (`docs/reviews/b3-findings.md`), a
+nine-task battle test (`docs/reviews/battle-test-findings.md`, per-task reports in
+`docs/reviews/battle/`), and live runs on Coston2, XRPL testnet and Flare mainnet. Each
 of those found real defects, and each defect is fixed with a regression test.
 That is more than a self-assessment and less than an audit. This document lists
 what has and has not been checked, so nobody has to guess.
@@ -126,8 +126,8 @@ checked. The tests were asserting the bypass, not the property.
 
 **Since then:** two adversarial review rounds and a production-readiness audit
 asked what *else* is in the same class, and the answer was not "nothing": they
-found seventeen defects, all fixed (`docs/b3-findings.md`). A fourth round in
-the battle test (T8, `docs/battle/T8.md`) got 13 unapproved signatures or
+found seventeen defects, all fixed (`docs/reviews/b3-findings.md`). A fourth round in
+the battle test (T8, `docs/reviews/battle/T8.md`) got 13 unapproved signatures or
 refunds out of 41 attempts before its fixes and 0 after. None of this is a
 third-party audit, and that remains the open item.
 
@@ -137,7 +137,7 @@ The SQLite `BEGIN IMMEDIATE` reservation is designed for cross-process safety an
 was tested only within a single process.
 
 **Closed by battle test T1** (`scripts/battle/t1-concurrency.mjs`, findings in
-`docs/battle-test-findings.md`). Eight processes racing a $100 limit reserved
+`docs/reviews/battle-test-findings.md`). Eight processes racing a $100 limit reserved
 exactly $100 in 20 of 20 runs, `busy_timeout` fails cleanly under a held lock,
 and `SIGKILL` mid-reservation leaves no torn row. The run also found that a
 process opening the store under contention silently fell back to the in-memory
@@ -153,7 +153,7 @@ escalation.
 reasonable reading of the file would forbid, plus review of every `.default()` in
 `src/policy/schema.ts` for whether the default is the safe direction.
 
-**Closed by battle test T2** (`docs/battle/T2.md`). Twelve findings were fixed;
+**Closed by battle test T2** (`docs/reviews/battle/T2.md`). Twelve findings were fixed;
 afterwards 2 x 10,000 fuzz cases produced 0 counterexamples (1,604 before the
 fixes), and all 55 defaults were reviewed.
 
@@ -369,9 +369,9 @@ through `authorize()`, or make it sign something `authorize()` did not approve.
 One bypass of exactly that kind was already found and fixed. Assume there are
 more.
 
-`docs/b3-findings.md` and `docs/battle/T8.md` record what has already been
+`docs/reviews/b3-findings.md` and `docs/reviews/battle/T8.md` record what has already been
 tried, so start from what they did not cover.
 
-The battle test (`docs/battle-test-findings.md`) covered the rest of this page
+The battle test (`docs/reviews/battle-test-findings.md`) covered the rest of this page
 that was not blocked on a third party, as nine ordered tasks with pass
 criteria. B4 and B5 above are T1 and T2 there.

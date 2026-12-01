@@ -1,0 +1,100 @@
+# Verification status
+
+What has been tested against real networks, what is covered only by automated
+tests, and what has not been tested. The code has not been audited by a third
+party.
+
+Dates are when the test last passed; "Not recorded" means it passed on an
+earlier commit and the date was not kept. "Live" means the test signed or read
+against a public network and checked the result with an independent read.
+
+## Live tests
+
+All live tests are in `tests/live/` and are skipped unless their environment
+variable is set. The read-only Coston2, XRPL testnet and Flare mainnet suites run
+in CI on every push to `main`; the others are run manually.
+
+### Flare mainnet (chain 14)
+
+| Test | Result | Last run |
+|---|---|---|
+| `flare-mainnet-read.test.ts` | Registry resolution, FTSO feeds, FAssets and Smart Accounts reads | 2026-12-01 |
+| `flare-mainnet-execute.test.ts` | Over-cap transfer and unlisted selector denied before signing. Native transfer, `WNat.deposit()` and WNat `transfer` signed and confirmed. Reused idempotency key refused. Approval bound to one action, used once, and refused after the runtime was restarted on the same SQLite file | 2026-12-01 |
+| `x402-mainnet.test.ts` | 402 challenge inspected without payment. One USD₮0 payment of 0.001 through the ProofRails facilitator, decoded on chain as exactly one transfer of the exact amount. Duplicate request refused with the payer balance unchanged. ProofRails receipt polled to `anchored` and the evidence bundle verified on all seven checks | 2026-12-01 |
+
+```bash
+LIVE_FLARE_MAINNET_EXECUTE_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live -- tests/live/flare-mainnet-execute.test.ts
+LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live -- tests/live/x402-mainnet.test.ts
+```
+
+### XRPL mainnet
+
+| Test | Result | Last run |
+|---|---|---|
+| `xrpl-mainnet-execute.test.ts` | Over-limit amount and unlisted destination denied before signing. Payment signed, submitted and confirmed, then read back independently. Cumulative daily limit enforced against the real spend. Reused idempotency key refused | 2026-12-01 |
+
+### Coston2
+
+| Test | Result | Last run |
+|---|---|---|
+| `coston2.test.ts` | Registry, FTSO and balance reads | 2026-12-01 (CI) |
+| `evm-execute.test.ts` | The mainnet EVM cases, plus a reverting call blocked by simulation and a tampered action rejected against a granted approval | Not recorded |
+| `flare-mcp-coston2.test.ts` | Against the live `mcp.flare.network`: `wnat_build_wrap` and `wnat_build_unwrap` output signed and confirmed; a built reward claim to another address and an unlisted `undelegateAll` refused without signing. With `LIVE_FLARE_MCP_MINT=true`: a Core Vault FXRP mint, from the XRPL payment through FDC attestation to FXRP received | 2026-12-01 |
+| `fassets-mint.test.ts` | FXRP mint through the legacy collateral reservation path: reservation, XRPL payment, FXRP received | 2026-10-04 |
+| `smart-account-memo.test.ts` | An `0xFF` user operation built by this runtime, executed through FAssets direct minting | 2026-10-05 |
+
+### XRPL testnet
+
+| Test | Result | Last run |
+|---|---|---|
+| `xrpl.test.ts` | Reads and prepare-only payments | 2026-12-01 (CI) |
+| `xrpl-execute.test.ts` | The XRPL mainnet cases, on testnet, with faucet-funded accounts | 2026-12-01 |
+
+### ProofRails
+
+| Test | Result | Last run |
+|---|---|---|
+| `proofrails.test.ts` | Health, contract registry resolution, and verification of an existing receipt when `PROOFRAILS_RECEIPT_ID` is set | Not recorded |
+
+## Fault injection
+
+Run against real processes and sockets, with local servers in place of the
+counterparty:
+
+- **Cross-process concurrency.** Eight OS processes on one SQLite file reserved
+  exactly the daily limit in 20 of 20 runs (`scripts/battle/t1-concurrency.mjs`).
+- **x402 settlement faults.** TCP reset, truncated body, 409, 500, 503,
+  timeout, a 200 that reports success falsely, 400, and a second 402. Each case
+  produced one signature and no second payment.
+- **Interrupted broadcasts.** The process was killed with `SIGKILL` at fixed
+  points of a Coston2 broadcast through a fault-injecting RPC proxy. Each case
+  ended with one transaction on chain and every replay refused
+  (`scripts/battle/t5-interrupt.mjs`).
+- **Soak.** Six hours, 360 cycles of MCP calls with 72 executions and 24 owner
+  approvals confirmed on Coston2. Memory (RSS) and open handles did not grow.
+
+Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.md).
+
+## Automated tests only
+
+- x402 settlement faults from a real counterparty (only local servers have been
+  used).
+- The Turnkey signer adapter.
+- `0xFE` Smart Account instructions.
+- The XRPL reconciliation of a payment that never reached the ledger.
+- Policy behaviour on Songbird and Coston.
+
+## Not tested
+
+- FAssets redemption on any network.
+- FXRP payment-window expiry.
+- macOS.
+- Flare Confidential Compute (not supported; see [`fcc.md`](fcc.md)).
+- A malicious RPC endpoint, and chain reorganisations.
+
+## Reviews
+
+The signer boundary was reviewed in two adversarial rounds and one
+production-readiness review. Seventeen defects were found and fixed, each with a
+regression test in `tests/attack/`. These reviews were done by the project, not
+by an independent firm. Records are in [`reviews/`](reviews).

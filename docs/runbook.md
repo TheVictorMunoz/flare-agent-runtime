@@ -1,132 +1,165 @@
 # Operations runbook
 
-For someone running this runtime with real value behind it. It covers the
-situations where the correct action is not obvious and the wrong one loses money
-or double-spends.
+Procedures for operators running the runtime with real funds. The general rule:
+a transaction that may have been signed is checked against the chain before
+anything is retried.
 
-The single rule underneath all of it: **a signature that may have reached a
-network is never assumed lost.** Every procedure here reconciles against the
-chain before it retries anything.
+## Before using real funds
 
-## Before you put value behind it
+1. Read [`verification.md`](verification.md) for what has and has not been
+   tested.
+2. Use a remote signer (for example the Turnkey adapter) with its own policy.
+   A key in an environment variable is readable by any process running as the
+   same user.
+3. Set fee ceilings to match the agent's workload:
+   `gas.maxTransactionFeeWei` and `xrpl.maxFeeDrops`. The defaults only bound
+   extreme values.
+4. Set `http.allowedHosts` to the endpoints the agent needs. When it is empty,
+   any public host is allowed.
+5. Set per-asset limits and a daily limit. These bound total loss; a
+   per-transaction limit does not.
+6. Confirm the store is durable. If `node:sqlite` cannot be loaded, the runtime
+   logs a warning at startup and uses an in-memory store, and daily limits reset
+   on every restart.
 
-1. Read `docs/pre-trust-review.md`. It lists what has been verified live, what
-   is tested against mocks the author also wrote, and what has never been
-   executed.
-2. Tighten the fee ceilings. The defaults bound the catastrophic case, not the
-   sensible one. An agent that only ever sends small payments should have
-   `gas.maxTransactionFeeWei` and `xrpl.maxFeeDrops` set to match.
-3. Set `http.allowedHosts`. Left empty, any public host is reachable. If your
-   agent pays three known endpoints, name them.
-4. Set spending limits per asset and a daily cumulative limit. These are the
-   only controls that bound total loss rather than per-transaction loss.
-5. Confirm persistence is durable. If `node:sqlite` cannot load, the runtime
-   warns and falls back to memory, and cumulative limits then reset on restart.
-   Check for that warning in your logs before trusting a daily cap.
+## `reconcile`
 
-## Incident: the runtime refuses to sign with `RECONCILIATION_REQUIRED`
+```bash
+npx flare-agent reconcile
+```
 
-**Meaning.** Too many grants have signed without being settled or released. This
-is a deliberate stop, not a crash. The runtime will not add another outstanding
-liability while existing ones are unaccounted for.
+`reconcile` checks every open record against the chain and prints one outcome
+per record:
 
-**Do not** restart the process to clear it. Restarting discards the in-memory
-grant records and makes reconciliation harder, not easier.
+| Record | Check | Outcome |
+|---|---|---|
+| EVM, never signed | No signed transaction stored and signing never started | `released` |
+| EVM, signing started but no signed transaction stored | None possible | `unknown` |
+| EVM, signed | Receipt found | `confirmed` (success) or `released` (reverted) |
+| EVM, signed | No receipt; account nonce already used | `unknown`: check another RPC node |
+| EVM, signed | No receipt; nonce not used | The stored signed bytes are broadcast again (`rebroadcast`) |
+| XRPL, no transaction hash | Never submitted | `released` |
+| XRPL, submitted | `tx` lookup over the recorded ledger range | `confirmed` if validated as successful; `released` if validated as failed, or if the ledger reports it absent and the validated ledger is past its `LastLedgerSequence`; otherwise left open |
+| x402 | EIP-3009 `authorizationState` for the nonce | `settled` if the nonce is used; `expired_unused` if unused and past `validBefore`; otherwise left open |
 
-1. List what is outstanding:
+Records with outcome `unknown` stay open and continue to block the same action.
+Resolve them by checking a block explorer or a second RPC node.
+
+`flare_status` (MCP) lists open records under `openActions`, with the
+idempotency key, action type, state, transaction hash and creation time.
+
+## `RECONCILIATION_REQUIRED`
+
+Raised in these cases:
+
+- **The idempotency key is already in use.** A record with this key is not
+  released or failed. `details.match` is `idempotency_key`.
+- **The same action is still open.** A previous attempt of this action (same
+  action hash and type) is `reserved` or `submitted` under another key.
+  `details.match` is `same_action` and `details.existingIdempotencyKey` names
+  the earlier record. Run `reconcile`. If the earlier attempt confirmed, the
+  action has already happened.
+- **Too many signed actions are unsettled.** The wallet refuses new signatures
+  while more than `maxOutstandingSignedGrants` (512 by default) signed grants
+  are unsettled. Run
+  `reconcile`. If this recurs, application code is probably not calling
+  `settle()` or `release()` on an error path.
+- **A workflow step was interrupted.** See [Workflows](#workflows).
+
+Do not delete the store to clear this error. The store is the only record of
+what may have been signed.
+
+## `X402_RECONCILIATION_REQUIRED`
+
+The payment authorization was signed and may have reached the facilitator.
+
+1. List payments:
+   ```bash
+   npx flare-agent x402 payments
    ```
-   npx flare-agent spend list --state reserved,submitted
+2. Run `npx flare-agent reconcile`. An EIP-3009 nonce can be used once, so the
+   payment either settled or did not.
+3. A payment reported `expired_unused` can no longer settle. Only then is it
+   safe to make a new payment for the same resource.
+
+Do not retry the original request.
+
+## Workflows
+
+```bash
+npx flare-agent workflows list --status needs_reconciliation
+npx flare-agent workflows show <id>
+```
+
+Find the step that is `running`, check its outcome on the relevant chain, and
+resolve it:
+
+```ts
+await runtime.workflows.resolveStep(workflowId, stepIndex, {
+  status: 'completed',
+  result: { hash: '…', reconciledBy: 'owner' },
+});
+```
+
+Use `status: 'failed'` only after confirming that the step did not take effect.
+
+## Key compromise
+
+1. Stop the runtime.
+2. Move the remaining balance to a safe address with a tool other than this
+   runtime.
+3. Replace the signer. For a development signer, generate a new key. For a
+   custody provider, revoke the session and issue new credentials.
+4. Review the audit log for the exposure period:
+   ```bash
+   npx flare-agent audit --limit 500
    ```
-   Or in process: `await wallet.outstandingSignedActions()`.
-2. For each record with a `txHash`, look it up on chain. If it confirmed, settle
-   it. If it is absent after the expiry window has passed, release it.
-3. If a record has no `txHash`, the signature never reached broadcast. Release
-   it.
-4. Signing resumes as soon as the backlog is below the limit.
-
-**Root cause is almost always caller code that stops calling `settle()` or
-`release()` on an error path.** The limit surfaced the bug; it did not cause it.
-
-## Incident: an x402 payment may or may not have gone through
-
-**Meaning.** `X402_RECONCILIATION_REQUIRED`. The authorization was signed and may
-have reached the facilitator.
-
-**Never retry the request.** The client is built so this case does not pay twice,
-and a manual retry defeats that.
-
-1. Find the record by nonce or idempotency key:
-   ```
-   npx flare-agent x402 list --limit 20
-   ```
-2. Check the facilitator or the chain for a settlement carrying that nonce. An
-   EIP-3009 nonce is single-use, so it either settled or it did not.
-3. If it settled, mark the record confirmed. If it did not, and the
-   authorization's `validBefore` has passed, it can never settle: release it.
-4. Only if `validBefore` has passed and nothing settled is it safe to make a new
-   payment for the same resource.
-
-## Incident: a key is suspected compromised
-
-1. Stop the runtime. Do not attempt a graceful drain.
-2. Move remaining balance to a safe address using a tool that is not this
-   runtime. Do not use a possibly compromised policy path to fix a compromise.
-3. Rotate the signer. For a dev signer, generate a new key. For Turnkey or
-   another custody provider, revoke the session and issue new credentials.
-4. Read the audit log for the exposure window:
-   ```
-   npx flare-agent audit list --since <iso8601>
-   ```
-   Audit records are redacted, so they show what was done and not the secret.
-5. If the compromise was through this software, report it as a vulnerability
-   (see `SECURITY.md`).
+   Audit records are redacted and contain no key material.
+5. If the compromise was caused by this software, report it as described in
+   [`SECURITY.md`](../SECURITY.md).
 
 ## Rollback
 
-The runtime is a library. Rolling back means pinning the previous version; there
-is no server to redeploy and no migration to reverse.
+The runtime is a library. To roll back, install the previous version:
 
+```bash
+npm install flare-agent-runtime@<version>
 ```
-npm install flare-agent-runtime@<previous>
-```
 
-**What is safe.** Code rollback is always safe. Nothing in a release rewrites
-persisted state.
+The SQLite schema is additive within 0.1.x, so an older version can read a store
+written by a newer one. A release that changes the schema will say so in
+`CHANGELOG.md`.
 
-**What to check first.** The SQLite store is additive across 0.1.x, so an older
-version reads a newer database. If a future release changes the schema, its
-changelog entry will say so explicitly and this section will name the version.
+A rollback can restore a less strict default. `CHANGELOG.md` lists every change
+to a default under **Security defaults**. Before rolling back across such a
+change, set the value explicitly in the policy file.
 
-**Rolling back across a security-defaults change is the case that needs
-thought.** An older version may have a *weaker* default, which means rolling
-back can silently widen what your agent may do. `CHANGELOG.md` lists every such
-change under a "Security defaults" heading. If you are rolling back across one,
-set the value explicitly in your policy file so the downgrade does not loosen it.
+## Verifying an installed release
 
-## Verifying a release you installed
-
-```
+```bash
 npm view flare-agent-runtime@<version> dist.integrity
 npm audit signatures
 ```
 
-Published releases carry npm provenance, built from a tagged commit in GitHub
-Actions. `npm audit signatures` checks it. A release without provenance did not
-come from the release workflow and should not be trusted.
+Releases are published from a tagged commit by GitHub Actions with npm
+provenance. A version without provenance was not published by the release
+workflow.
 
-## Health checks worth alerting on
+## Monitoring
 
-| Signal | Why it matters |
+The runtime does not send alerts. Signals to monitor in logs and the store:
+
+| Signal | Meaning |
 |---|---|
-| Any `RECONCILIATION_REQUIRED` | Settlement has stopped happening; unbounded liability follows |
-| `outstandingSignedActions()` count trending up | The same problem, before it trips the limit |
-| Spend records stuck in `submitted` past the expiry window | Broadcasts are not confirming |
-| The `node:sqlite` fallback warning at startup | Cumulative limits are not durable |
-| `POLICY_DENIED` rate rising sharply | Either an agent is misbehaving or a policy change broke a legitimate path |
-| Any `SIGNER_UNAVAILABLE` mentioning an envelope or fee | Something is presenting transactions the policy will not sign |
+| `RECONCILIATION_REQUIRED` | Signed actions are not being settled |
+| Growing `openActions` | The same problem, before the limit is reached |
+| Records in `submitted` past their expiry | Broadcasts are not confirming |
+| `node:sqlite` fallback warning at startup | Limits are not persisted |
+| Sudden rise in `POLICY_DENIED` | The agent's behaviour or the policy changed |
+| `SIGNER_UNAVAILABLE` mentioning an envelope or fee | Transactions are being presented outside the policy |
 
-## What this runtime does not do for you
+## Operator responsibilities
 
-It does not monitor the chain, retry failed broadcasts, sweep balances, rotate
-keys on a schedule, or alert anyone. It refuses unsafe actions and records what
-it did. Everything above is an operator responsibility.
+The runtime does not monitor the chain, retry failed broadcasts on its own,
+move balances, rotate keys or send alerts. It refuses actions outside the policy
+and records what it did.

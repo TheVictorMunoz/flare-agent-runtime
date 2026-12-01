@@ -138,7 +138,7 @@ function assertFAsset(
     // Calldata that is not an AssetManager call is not refused here: existing
     // accounting fixtures use placeholder calldata, and the selector is still
     // bound to the bytes above. Binding `signature` for this case is a recorded
-    // residual in docs/battle/T8.md.
+    // residual in docs/reviews/battle/T8.md.
     return;
   }
   if (

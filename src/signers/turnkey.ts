@@ -9,7 +9,7 @@
  * plus `@turnkey/viem`'s `createAccount`, which returns a viem `LocalAccount`
  * whose signing happens inside Turnkey. The obsolete hand-rolled HTTP and
  * stamping code found in the older Flare AI Kit is deliberately not ported; see
- * `docs/research-notes.md`.
+ * `docs/reviews/research-notes.md`.
  *
  * Not exercised against a live Turnkey organisation in this build; no
  * credentials were available. The failure modes it can reach without

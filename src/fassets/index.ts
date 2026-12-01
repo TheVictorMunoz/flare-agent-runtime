@@ -22,7 +22,7 @@
  *
  * A one-lot mint was completed end to end on Coston2 and the XRPL testnet on
  * 2026-10-04 through this module (`tests/live/fassets-mint.test.ts`). See the
- * I2 entry in `docs/pre-trust-review.md`.
+ * I2 entry in `docs/reviews/pre-trust-review.md`.
  */
 
 import {

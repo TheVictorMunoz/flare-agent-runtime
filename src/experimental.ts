@@ -22,7 +22,7 @@
  * deliberately left as-is: it is evidence of what a guessed route table costs,
  * and correcting it is part of restarting this work rather than of pausing it.
  *
- * See `docs/fcc.md` and the I3 entry in `docs/pre-trust-review.md`.
+ * See `docs/fcc.md` and the I3 entry in `docs/reviews/pre-trust-review.md`.
  */
 
 export { FccAdapter, createFccTool } from './fcc/adapter.js';

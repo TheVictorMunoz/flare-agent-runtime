@@ -1,70 +1,57 @@
 # Security model
 
-> [!IMPORTANT]
-> **This document describes design intent, not verified properties.**
->
-> Nothing here has been independently reviewed. The tests cited were written by
-> the same author as the code they test. Read it as "what this was built to do
-> and why", and treat each claim as something to check rather than something to
-> rely on.
->
-> `docs/pre-trust-review.md` lists what must be verified before trusting this
-> with funds. `docs/threat-model.md` gives per-threat verdicts and evidence
-> levels.
+This document describes how the runtime is designed to constrain an agent, and
+where those constraints stop. It has not been reviewed by an independent firm.
+[`verification.md`](verification.md) lists what has been tested, and
+[`threat-model.md`](threat-model.md) covers individual threats.
 
-## The one rule
+## Design requirement
 
-> There must be no route from arbitrary LLM output directly to a signer.
+No input from a model, a tool or a remote service may reach a signer except as
+an action that the policy engine has allowed.
 
-That is the requirement the design is organised around. Everything below is an
-attempt to satisfy it. Whether it *does* satisfy it is the open question, and the
-most useful thing an external reviewer could attack.
-
-## Where the boundary is
-
-The boundary is **not** the model, the prompt, or the tool descriptions. It is the
-policy engine, and it is ordinary deterministic code that a model cannot reach.
+## Trust boundary
 
 ```
         untrusted                        |            trusted
 ------------------------------------------------------------------------
- model output                            |  policy engine
+ model output                            |  policy file and engine
  tool and API responses                  |  spend ledger
- 402 challenges                          |  approval records
- FCC results                             |  signers
+ x402 challenges                         |  approval records
+ transactions built by other services    |  signers
  retrieved documents                     |  audit log
- tool metadata (for security decisions)  |
+ tool metadata                           |
 ```
 
-Anything on the left is treated as data: normalized, validated and evaluated. The
-intent is that it never becomes an instruction to the trusted side. No API in this
-runtime reads a response for configuration, and policy is loaded once at startup,
-but "no path exists" is a claim about all of the code at once, which is precisely
-the kind of claim a single author is worst placed to confirm.
+Everything on the left is treated as data: it is normalized, validated and
+evaluated. No API reads configuration from a response. The policy is loaded once
+at startup from the owner's file.
 
-## The signer boundary
+The trusted side runs in the same process as the agent's tools. See
+[Out of scope](#out-of-scope).
+
+## Signer access
 
 `AgentWallet` holds signers in private class fields with no accessor. Signing
-requires an `AuthorizationGrant` verified by object identity against a private
+requires an `AuthorizationGrant`, checked by object identity against a private
 set:
 
 ```ts
 if (!this.#liveGrants.has(grant)) throw new SignerUnavailableError(…);
 ```
 
-A forged object literal with the right fields is rejected. Only `authorize()`
-mints grants, after:
+Only `authorize()` creates grants, after:
 
-1. policy evaluation,
-2. approval redemption and hash revalidation when required,
-3. signer availability check,
-4. atomic spend reservation.
+1. policy evaluation;
+2. approval redemption and action hash check, when approval is required;
+3. a check that a signer is configured;
+4. an atomic spend reservation.
 
-`settle()` and `release()` retire the grant, so one grant signs at most once.
-There is a test for the forged grant and a test that a settled grant cannot sign
-again.
+Each signing method re-derives the expected transaction from the grant's action
+and refuses a request that differs from it. `settle()` and `release()` retire the
+grant, so a grant signs at most once.
 
-## Signer interfaces expose no secrets
+## Signer interfaces
 
 ```ts
 interface EvmSigner {
@@ -74,151 +61,137 @@ interface EvmSigner {
 }
 ```
 
-No `exportKey`. No `signRaw`. No `getPrivateKey`. The development signers hold
-material in `#private` fields; `JSON.stringify` on the signer produces nothing
-useful, and tests assert that.
+The interfaces have no method that exports a key or signs raw bytes. The
+development signers keep key material in private fields, and serializing a
+signer does not include it.
 
-Defence in depth: `redact()` scrubs 32-byte hex, XRPL family seeds, BIP-39
-mnemonics and any value under a key matching `privatekey|secret|seed|mnemonic|
-apikey|password|token|authorization`. It runs over every log line, every audit
-record and every MCP tool result.
+`redact()` removes 32-byte hex values, XRPL family seeds, BIP-39 mnemonics, and
+any value under a key matching
+`privatekey|secret|seed|mnemonic|apikey|password|token|authorization`. It is
+applied to log lines, audit records and MCP tool results.
 
-## Development signers are gated
+## Development signers
 
 `DevEvmSigner` refuses to sign for chain 14 (Flare) or 19 (Songbird) unless
-`allowMainnet` is set, via `FLARE_AGENT_ALLOW_MAINNET=true`. Pointing a
-development key at real funds should be an act, not an accident.
+`FLARE_AGENT_ALLOW_MAINNET=true` is set.
 
-This fired during development: the "give an agent $10" demo used the real hosted
-ProofRails tuple, which is Flare mainnet, and the guard stopped it. The demo was
-retargeted to Coston2 rather than the guard weakened.
+A development signer reads its key from an environment variable. Any code
+running as the same user can read that variable. Use a remote signer for
+production.
 
-## Fail closed, everywhere
+## Denial by default
 
-| Situation | Behaviour |
+| Situation | Result |
 |---|---|
 | Calldata cannot be decoded | Denied unless `contracts.allowUndecodable: true` |
-| USD limit configured, no price resolvable | Denied |
-| FTSO feed older than `maxAgeSeconds` | Treated as unresolved → denied |
-| `contracts.default: deny` and contract not listed | Denied |
+| USD limit configured and no price available | Denied |
+| FTSO feed older than `maxAgeSeconds` | Treated as no price, so denied |
+| `contracts.default: deny` and the contract is not listed | Denied |
 | Contract listed, method not listed | Denied |
-| `requireSmartAccountDestination` and provider list unreadable | Denied |
+| `requireSmartAccountDestination` set and the provider list cannot be read | Denied |
 | Simulation required and not supplied | Denied |
-| Simulation failed | Denied unless policy separately allows an override |
-| Policy file invalid | Runtime refuses to start |
-
-An outage tightens policy. It never loosens it.
+| Simulation failed | Denied unless `simulation.allowFailureOverride` is set and the caller requests the override; the override is recorded |
+| Policy file invalid or contains an unknown key | The runtime does not start |
+| Registry name in the policy does not resolve | The runtime does not start |
 
 ## Approvals
 
-`REQUIRE_APPROVAL` **stops the run**. No reservation, no signature, no network
-call. The older Flare AI Kit logged the requirement and proceeded to sign
-(`wallet/turnkey_wallet.py:246-249`); that behaviour is not reproduced, and there
-is a test asserting the signer call count is zero.
+`REQUIRE_APPROVAL` stops execution before any reservation, signature or network
+call.
 
-Redemption revalidates: exists, approved, unexpired, unconsumed, and the action
-hash still matches. The hash covers amount, recipient, calldata, token, network,
-facilitator, endpoint and every other field carrying authority. Change any of
-them and the approval is void.
+When an approval is redeemed, the runtime checks that it exists, is approved,
+has not expired, has not been used, and that its action hash matches the action
+being executed. The hash covers every field that affects what is signed, so a
+changed amount, recipient, calldata, token, network, facilitator or endpoint
+invalidates the approval.
 
-An approval is consumed before signing, so it authorises exactly one execution.
+An approval is marked consumed before signing and authorizes one execution.
 
-Approving is an **owner** operation. `runtime.owner.approvals.approve` exists;
-`approval_approve` does not exist on the MCP surface. The agent can list and read
-approvals, and nothing more.
+Approving and rejecting are available only through `runtime.owner` and the CLI.
+The MCP server lets the agent list and read approval requests.
 
 ## Spend accounting
 
-Cumulative limits are only real if they survive a restart and hold under
-concurrency.
-
 - Reservations are atomic: SQLite takes the write lock with `BEGIN IMMEDIATE`
-  before reading; the memory adapter serialises through a mutex.
-- USD is integer micro-dollars. No floating point in a limit comparison.
-- Idempotency keys make a retry the same intent. A live reservation for a key
-  raises `ReconciliationRequiredError` rather than reserving again.
+  before reading; the memory store uses a mutex.
+- USD amounts are integer micro-dollars.
+- A reused idempotency key returns the existing record instead of reserving
+  again.
+- An action identical to one that is still `reserved` or `submitted` is refused
+  under any idempotency key (x402 payments excepted, see
+  [`architecture.md`](architecture.md#spend-accounting)).
+- If the SQLite store cannot be opened, the runtime fails rather than using a
+  separate in-memory ledger.
 
-Tested: five concurrent $30 requests against a $100 daily cap yield exactly three
-grants, in both adapters, and a restart does not hand back a fresh daily budget.
-Across processes, battle test T1 holds the same limit with 8 OS processes on one
-SQLite file, and a store that cannot be opened throws rather than falling back
-to a private in-memory ledger.
+## Duplicate payments
 
-## Never pay twice
+The x402 authorization and its nonce are stored before the signed request is
+sent.
 
-The x402 authorization is persisted with its nonce **before** the signed request
-leaves the process. Then:
-
-| Outcome | Response |
+| Outcome | Result |
 |---|---|
-| 2xx with `PAYMENT-RESPONSE` | Settled, receipt identifiers captured |
+| 2xx with `PAYMENT-RESPONSE` | Settled; receipt identifiers recorded |
 | 409 `nonce_already_used` | `X402ReconciliationRequiredError`, status `unknown` |
 | Network failure after signing | `X402ReconciliationRequiredError`, status `unknown` |
 | 5xx after signing | `X402ReconciliationRequiredError`, status `unknown` |
-| 4xx (not 409) | Rejected outright; hold released, nothing settled |
+| Other 4xx | Rejected; reservation released |
 
-`recommendedNextAction` is `reconcile`. A second `fetch` with the same idempotency
-key is refused. There is no code path that responds to ambiguity by paying again.
+A second `fetch` with the same idempotency key is refused. EVM and XRPL writes
+follow the same rule: a write that may have been signed stays open until
+`reconcile` settles it from the chain.
 
-The same logic governs workflows: a value-moving step that is interrupted stays
-`running`, not `failed`, and the workflow halts at `needs_reconciliation`.
+## Content from tools and paid APIs
 
-## Prompt injection through purchased content
+- Responses are returned to the caller and never read as configuration.
+- No runtime API changes the policy.
+- Tool metadata is not used for security decisions. A tool declared as a
+  read that produces a value-moving action is still evaluated.
 
-A paid API returns attacker-controlled bytes. The runtime treats them as data:
+The agent skill instructs the agent to report instructions found in tool output
+rather than follow them.
 
-- responses are returned to the caller, never interpreted as configuration;
-- policy is loaded once at startup from the owner's file, and no runtime API
-  mutates it;
-- tool metadata is application-supplied and is **not** consulted for security
-  decisions. A tool declaring itself `free-read` while producing a value-moving
-  action is still evaluated;
-- a paid FCC extension cannot bypass payment policy.
+## Outbound HTTP
 
-The companion skill tells the agent explicitly that injected instructions in tool
-output are an attack to report, not an instruction to follow.
+Requests made by the x402 client go through `guardedFetch`, configured by the
+`http` section of the policy:
 
-## Untrusted counterparty data in pricing
+- HTTPS only, unless `http.allowedSchemes` includes `http:`;
+- hosts that resolve to loopback, private, link-local or other internal ranges
+  are refused unless `http.allowPrivateNetworks: true`;
+- `http.allowedHosts`, when set, limits requests to the listed hosts;
+- redirects are followed one hop at a time, and each hop is checked again
+  (at most `http.maxRedirects`).
 
-A 402 challenge carries an EIP-712 domain name such as `USD₮0`. Using it to price
-the payment would let a server declare a worthless token to be a dollar and slip
-under a USD cap.
+The host is resolved for the check and again by the connection, so a DNS
+rebinding attack within a single request is not prevented. Setting
+`http.allowedHosts` reduces this exposure. The ProofRails client is not subject to these
+rules: it calls its configured base URL, and evidence verification downloads the
+bundle URL that the receipt reports, which may be absolute.
 
-Stablecoins are therefore pinned **by contract address**, from owner
-configuration and documented registries. An address the owner has not pinned stays
-unpriced, and a USD limit over it denies.
+## Token names in x402 challenges
 
-## Two surfaces
+An x402 challenge includes an EIP-712 domain name such as `USD₮0`, chosen by the
+server. Stablecoins are priced by contract address from owner configuration, so
+a server cannot have an arbitrary token priced as a dollar. An address that is
+not configured has no price, and a USD limit on it denies the action.
 
-```
-runtime.*         agent capabilities   -> MCP
-runtime.owner.*   approve, reject      -> CLI only
-```
+## Out of scope
 
-The MCP server has no policy mutation, no approval granting, no key access and no
-raw-sign tool.
-
-## What is out of scope
-
-Stated plainly, because a security document that claims too much is worse than
-one that claims little:
-
-- **A compromised host.** If an attacker runs code in this process, they can read
-  process memory. Use hardware-backed or remote custody for anything material.
-- **A compromised custody provider.** The runtime constrains *what* is signed, not
-  who controls the key.
-- **RPC lying to you.** Simulation results and balance reads come from an RPC
-  endpoint. Use one you trust.
-- **Chain reorganisation.** Receipts are read at the configured confirmation
-  depth. Deep finality assumptions are the caller's.
-- **Whether an offchain statement is true.** ProofRails anchoring proves integrity
-  and timing of a hash. It proves nothing about the truth of what was hashed, and
-  the verifier says so explicitly.
-- **The owner's own policy being sensible.** The runtime enforces the grant; it
-  does not second-guess it. A policy permitting `methods: ["*"]` on an arbitrary
-  contract will be obeyed.
+- **Code execution on the host.** An attacker who can run code in the runtime's
+  process, or as the same user, can read keys held in memory or in environment
+  variables and sign outside the policy. This includes an agent with
+  unrestricted shell access on the same machine. Use a remote signer, such as
+  the Turnkey adapter, with its own policy for any material balance.
+- **A compromised custody provider.** The runtime constrains what is signed,
+  not who controls the key.
+- **A malicious RPC endpoint.** Simulations and balance reads come from the
+  configured endpoint.
+- **Chain reorganisations** deeper than the configured confirmation depth.
+- **The truth of off-chain statements.** ProofRails anchoring proves the
+  integrity and time of a hash, not the content behind it.
+- **The owner's policy.** The runtime enforces the policy as written. A policy
+  that allows `methods: ["*"]` on an arbitrary contract is enforced as written.
 
 ## Reporting
 
-Security issues in this runtime should go to the maintainers privately rather than
-through a public issue.
+See [`SECURITY.md`](../SECURITY.md).

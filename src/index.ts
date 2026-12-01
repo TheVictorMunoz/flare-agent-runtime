@@ -159,7 +159,7 @@ export type {
 
 // FCC is paused and no longer part of the supported surface. It moved to
 // `flare-agent-runtime/experimental` on 2026-09-29. See `src/experimental.ts`
-// for why, and the I3 entry in `docs/pre-trust-review.md` for the live probe
+// for why, and the I3 entry in `docs/reviews/pre-trust-review.md` for the live probe
 // that showed its route table was guessed wrong.
 
 export { ToolRegistry, movesValueByRisk } from './tools/registry.js';

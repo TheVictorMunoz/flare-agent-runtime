@@ -1,5 +1,5 @@
 /**
- * Regression tests for the T7 battle-test findings (docs/battle/T7.md).
+ * Regression tests for the T7 battle-test findings (docs/reviews/battle/T7.md).
  *
  * Each case drove the real client path (402 -> decode -> normalize -> policy ->
  * sign) with a recording signer before the fix, and is pinned here so it cannot

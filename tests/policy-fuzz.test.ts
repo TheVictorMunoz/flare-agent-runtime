@@ -20,7 +20,7 @@
  * every token's real decimals and symbol. Actions carry those fields either
  * truthfully or not at all, which is what the MCP surface and the x402 client
  * produce. A caller that lies about them is out of scope here (it is trusted
- * library code); see docs/battle/T2.md, residual doubt.
+ * library code); see docs/reviews/battle/T2.md, residual doubt.
  *
  * One class of grant is attributed to an open finding rather than failed:
  * T2-12, an x402 payment whose token decimals could not be read and is valued

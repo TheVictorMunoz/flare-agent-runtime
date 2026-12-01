@@ -17,7 +17,7 @@ const FASSET_DATA = '0x12345678' as const;
  * recorded in its comment, so the file remains evidence of what was possible as
  * well as a regression guard.
  *
- * Findings and remediation status: `docs/b3-findings.md`.
+ * Findings and remediation status: `docs/reviews/b3-findings.md`.
  */
 describe('attack: EVM request fields outside the grant scope', () => {
   // B3-02: previously signed a request carrying an attacker-chosen nonce, gas

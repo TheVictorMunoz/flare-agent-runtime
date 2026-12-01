@@ -12,7 +12,7 @@
  * hosted ProofRails path settles server-side through its X402Facilitator, so the
  * payer signs an off-chain EIP-3009 authorization and does not normally pay gas.
  *
- * This suite exists to close item B1 of `docs/pre-trust-review.md`: the claim
+ * This suite exists to close item B1 of `docs/reviews/pre-trust-review.md`: the claim
  * that this runtime never pays twice has, until now, only ever been checked
  * against a mock server written by the same author. The decisive assertion here
  * is not that the payment works; it is that **exactly one** on-chain transfer

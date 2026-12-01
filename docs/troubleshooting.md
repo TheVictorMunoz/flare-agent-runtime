@@ -1,24 +1,20 @@
 # Troubleshooting
 
-Errors this runtime raises deliberately, and what each one means. If an error
-here surprises you, the policy is probably stricter than you intended, which is
-the direction a wallet-policy layer is supposed to fail in.
-
-For incidents involving value in flight, use `docs/runbook.md` instead.
+Errors raised by the runtime and their usual causes. For payments or
+transactions whose outcome is unclear, see [`runbook.md`](runbook.md).
 
 ## Installation and startup
 
 **`ERR_PACKAGE_PATH_NOT_EXPORTED` on `require('flare-agent-runtime')`**
 
-The package is ESM only. Use `import`, or `await import()` from CommonJS. This is
-declared in the package metadata and is not a defect.
+The package is ESM only. Use `import`, or `await import()` from CommonJS.
 
 **`node:sqlite` warnings, or limits resetting on restart**
 
 Node 22.13 or newer is required. On Node 22.12 `node:sqlite` is still behind
 `--experimental-sqlite`, so the store falls back to memory and cumulative
-spending limits last only for the process lifetime. Check `node --version`. The
-warning appears once at startup and is easy to miss.
+spending limits last only for the life of the process. Check `node --version`.
+The warning is logged once at startup.
 
 **`ERR_REQUIRE_ESM` from `@xrplf/isomorphic` on import**
 
@@ -29,15 +25,15 @@ Upgrade to 22.13 or newer.
 
 **`check:platform` fails**
 
-The package declares a Node floor. Upgrade rather than removing the check; the
-SQLite store will not work below it.
+The installed Node version is below the supported minimum. Upgrade Node; the
+SQLite store does not work on older versions.
 
 ## Policy errors
 
 **`POLICY_DENIED: no network configured` or an action on an unlisted network**
 
-`networks` has no default. Mainnet is never implicit. List the networks you
-intend, including for read paths.
+`networks` has no default. List every network the agent uses, including for
+reads.
 
 **`POLICY_DENIED` on a contract call that should be allowed**
 
@@ -46,9 +42,8 @@ selectors you intend. Allowing an address does not allow every function on it.
 
 **`Invalid policy file ... : spendng: Unrecognized key`**
 
-The policy schema is strict, so a misspelled key is an error rather than a
-silently ignored section. This is deliberate: the alternative is believing you
-set a limit that was never read. Fix the spelling.
+The policy schema rejects unknown keys, so a misspelled key is an error rather
+than an ignored setting. Fix the spelling.
 
 **An action is denied with no USD price available**
 
@@ -60,53 +55,56 @@ decide that unpriced actions may proceed.
 
 **`SIGNER_UNAVAILABLE: The XRPL transaction envelope is outside the owner's policy`**
 
-The most common cause is a transaction that was not autofilled. `Fee`, `Sequence`
-and `LastLedgerSequence` are mandatory: a ceiling that applies only to fields the
-caller chose to send is not a ceiling. Use `preparePayment()`, which autofills
-all three, rather than hand-building the transaction.
+The most common cause is a transaction that was not autofilled. `Fee`,
+`Sequence` and `LastLedgerSequence` are required. Use `preparePayment()`, which
+fills in all three, rather than building the transaction by hand.
 
-The other causes, in order of likelihood:
+Other causes:
 
 | Message contains | Cause |
 |---|---|
 | `exceeds xrpl.maxFeeDrops` | Network fees have spiked above your cap, or the fee is wrong. Check the live fee before raising the cap |
-| `unauthorised transaction fields` | Something added a field outside the allowlist. If it is a legitimate XRPL field this runtime should support, that is a bug worth reporting |
-| `Flags ... is not authorised` | A payment flag was set. No flag is covered by a grant; `tfPartialPayment` in particular changes what the payment means |
+| `unauthorised transaction fields` | The transaction contains a field outside the allowlist. If it is a standard XRPL field the runtime should support, please open an issue |
+| `Flags ... is not authorised` | A payment flag was set. Grants do not cover any flag; `tfPartialPayment` changes the amount delivered |
 | `maxLedgerValidityWindow` | The transaction would stay submittable for longer than policy allows. Usually a stale prepared transaction |
 
 **`SIGNER_UNAVAILABLE: does not match the authorized action`**
 
-The transaction presented is not the one policy evaluated. A grant authorises
-exactly one action. Do not mutate the prepared transaction between `authorize()`
-and signing.
+The transaction presented for signing differs from the one policy evaluated. A
+grant authorizes one action. Do not modify the prepared transaction between
+`authorize()` and signing.
 
 **`SIGNER_UNAVAILABLE: already been used to sign`**
 
-A grant authorises one signature. Call `authorize()` again. If you are seeing
-this on a retry, the first attempt may have produced a signature that reached the
-network: reconcile before re-authorising, per `docs/runbook.md`.
+A grant authorizes one signature. Call `authorize()` again. If this happens on
+a retry, the first attempt may have reached the network: run `reconcile` first
+(see [`runbook.md`](runbook.md)).
+
+**`RECONCILIATION_REQUIRED: The same action is already submitted under idempotency key ...`**
+
+An earlier attempt of the same action may still be pending or may have
+completed. Check the transaction hash in the message, then run
+`npx flare-agent reconcile`. See [`runbook.md`](runbook.md#reconciliation_required).
 
 **`The transaction fee parameters are outside the owner's gas policy`**
 
-`gas` and `maxFeePerGas` are required on every EVM signing request, and bounded
-by `policy.gas`. The defaults are generous; if you are hitting them, check
-whether the fee estimate is wrong before raising the ceiling.
+`gas` and `maxFeePerGas` are required on every EVM signing request and are
+bounded by `policy.gas`. Check the fee estimate before raising the limit.
 
 ## Network and x402 errors
 
 **`POLICY_DENIED: Refusing to request ...: the http: scheme is not allowed`**
 
-Outbound requests are HTTPS only by default. For a local facilitator in
-development, set `http.allowedSchemes` to include `http:` **and**
-`http.allowPrivateNetworks: true`. Never do this for an agent exposed to
-untrusted input: it is the exact configuration the SSRF guard exists to prevent.
+Outbound requests use HTTPS only by default. For a local facilitator in
+development, add `http:` to `http.allowedSchemes` and set
+`http.allowPrivateNetworks: true`. Do not use this configuration for an agent
+that processes untrusted input.
 
 **`the host resolves to a non-public address`**
 
-The hostname resolved to loopback, RFC1918, link-local or another internal
-range. If that is intended, `http.allowPrivateNetworks` is the explicit opt-in.
-If it is not intended, something is trying to make your agent read internal
-services.
+The hostname resolved to a loopback, private (RFC 1918), link-local or other
+internal address. To allow this, set `http.allowPrivateNetworks: true`. If it
+was not expected, a URL supplied to the agent points at an internal service.
 
 **`the host is not in the configured allowlist`**
 
@@ -115,8 +113,8 @@ allow subdomains; a bare `example.com` matches only that exact host.
 
 **`Refusing to follow more than 3 redirects`**
 
-Raise `http.maxRedirects` if the endpoint genuinely needs more hops. Each hop is
-re-checked against policy, so a longer chain is not less safe, only slower.
+Raise `http.maxRedirects` (maximum 10) if the endpoint needs more redirects.
+Each redirect is checked against the policy.
 
 **`X402_CHALLENGE_INVALID`**
 
@@ -126,25 +124,23 @@ challenge named a network, asset or facilitator your policy does not allow. Use
 
 **`INSUFFICIENT_BALANCE`**
 
-The balance preflight refused to sign an authorization that cannot settle. This
-is a feature: an unaffordable authorization that reaches a facilitator is a
-failed payment you still have to reconcile.
+The balance check found that the wallet cannot cover the payment, so no
+authorization was signed.
 
 ## Evidence and ProofRails
 
 **`ZipLimitExceededError`**
 
-The evidence bundle is outside the configured bounds. Legitimate bundles are far
-below them. Treat an unexpected one as a hostile archive rather than raising the
-limit.
+The evidence bundle exceeds the configured size or entry limits. Normal bundles
+are well below them. Investigate the receipt before raising a limit.
 
 **`Could not download the evidence bundle: Bundle exceeded the ... byte download limit`**
 
-Same reasoning. `maxBundleBytes` is configurable on `VerifyEvidenceOptions` if
-you genuinely have larger bundles.
+The bundle is larger than `maxBundleBytes`, which can be set in
+`VerifyEvidenceOptions`.
 
 ## Getting help
 
-Open an issue with the error message, the relevant part of your policy file with
-secrets removed, and what you expected to happen. For anything that looks like a
-security defect, use private vulnerability reporting instead (see `SECURITY.md`).
+Open an issue with the error message, the relevant part of the policy file
+(without secrets) and the expected behaviour. Report security issues privately
+as described in [`SECURITY.md`](../SECURITY.md).
