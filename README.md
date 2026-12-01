@@ -76,6 +76,14 @@ npm install flare-agent-runtime
 Requires Node 22.13 or newer, or Node 24. The package is ESM only. See
 [Compatibility](#compatibility).
 
+`viem` currently pins `ws` 8.21.0, which is affected by
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Until
+`viem` updates, add an override to the application's `package.json`:
+
+```json
+"overrides": { "ws": "8.23.1" }
+```
+
 ## Quickstart
 
 A read needs no key and no configuration file:

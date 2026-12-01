@@ -83,6 +83,15 @@ Rules that apply regardless of `recipients.default`:
 - An action is refused while an identical action is still open, under any
   idempotency key (x402 excepted).
 
+### Security
+
+- `ws` is overridden to 8.23.1 in this repository's lockfile to fix
+  GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong responses).
+  `viem` up to 2.58.8 pins `ws` 8.21.0, so an npm `overrides` entry in this
+  package does not apply to applications that install it. Applications should
+  add `"overrides": { "ws": "8.23.1" }` to their own `package.json` until `viem`
+  updates its pin.
+
 ### Notes
 
 Defects found by internal review before this release, and their fixes, are
