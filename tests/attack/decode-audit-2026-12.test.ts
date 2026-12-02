@@ -885,8 +885,12 @@ describe('C6: a byte-order mark before the redemption payout address', () => {
   });
 
   it('the calldata really carries EF BB BF', () => {
-    expect(bomData.toLowerCase()).toContain(Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').toString('hex'));
-    expect(Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').subarray(0, 3).toString('hex')).toBe('efbbbf');
+    expect(bomData.toLowerCase()).toContain(
+      Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').toString('hex'),
+    );
+    expect(Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').subarray(0, 3).toString('hex')).toBe(
+      'efbbbf',
+    );
   });
 
   it('C6-1: actionFromTransaction refuses the BOM payout instead of reading it as this agent', async () => {
