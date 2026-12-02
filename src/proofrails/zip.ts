@@ -80,6 +80,24 @@ function findEndOfCentralDirectory(buffer: Buffer): number {
   throw new Error('Not a ZIP archive: end-of-central-directory record not found');
 }
 
+/**
+ * Refuse an entry name that is ambiguous or unsafe.
+ *
+ * The reader returns a name-to-bytes map, so a name is the identity of a file:
+ * an absolute path or a `..` segment would let a consumer that extracts the map
+ * write outside its directory, and the manifest check compares names exactly.
+ */
+function assertSafeEntryName(name: string): void {
+  if (name.length === 0) throw new Error('Corrupt ZIP: entry with an empty name');
+  if (name.includes('\0')) throw new Error('Unsafe ZIP entry name: contains a NUL byte');
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:/.test(name)) {
+    throw new Error(`Unsafe ZIP entry name ${JSON.stringify(name)}: absolute path`);
+  }
+  if (name.split(/[\\/]/).some((segment) => segment === '..')) {
+    throw new Error(`Unsafe ZIP entry name ${JSON.stringify(name)}: path traversal`);
+  }
+}
+
 export function listZipEntries(buffer: Buffer, maxEntries = Number.POSITIVE_INFINITY): ZipEntry[] {
   const eocd = findEndOfCentralDirectory(buffer);
   const entryCount = buffer.readUInt16LE(eocd + 10);
@@ -94,6 +112,7 @@ export function listZipEntries(buffer: Buffer, maxEntries = Number.POSITIVE_INFI
   }
   let cursor = buffer.readUInt32LE(eocd + 16);
   const entries: ZipEntry[] = [];
+  const seen = new Set<string>();
 
   for (let index = 0; index < entryCount; index += 1) {
     if (buffer.readUInt32LE(cursor) !== CENTRAL_FILE_HEADER) {
@@ -107,6 +126,14 @@ export function listZipEntries(buffer: Buffer, maxEntries = Number.POSITIVE_INFI
     const commentLength = buffer.readUInt16LE(cursor + 32);
     const offset = buffer.readUInt32LE(cursor + 42);
     const name = buffer.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
+    assertSafeEntryName(name);
+    // With duplicates, which copy "the" file is depends on the reader: this one
+    // kept the last, other tools keep the first. Two readers of the same
+    // archive must never see different contents, so a duplicate is refused.
+    if (seen.has(name)) {
+      throw new Error(`Ambiguous ZIP: entry ${JSON.stringify(name)} appears more than once`);
+    }
+    seen.add(name);
 
     entries.push({ name, size, compressedSize, method, offset });
     cursor += 46 + nameLength + extraLength + commentLength;
@@ -147,6 +174,17 @@ export function readZipEntry(
   }
   const nameLength = buffer.readUInt16LE(entry.offset + 26);
   const extraLength = buffer.readUInt16LE(entry.offset + 28);
+  // The local header carries its own copy of the name. Readers that stream
+  // local headers see that one, readers that use the central directory see the
+  // other; if they differ, the archive means different things to each.
+  const localName = buffer
+    .subarray(entry.offset + 30, entry.offset + 30 + nameLength)
+    .toString('utf8');
+  if (localName !== entry.name) {
+    throw new Error(
+      `Ambiguous ZIP: local header names ${JSON.stringify(localName)} but the central directory names ${JSON.stringify(entry.name)}`,
+    );
+  }
   const dataStart = entry.offset + 30 + nameLength + extraLength;
   const raw = buffer.subarray(dataStart, dataStart + entry.compressedSize);
 

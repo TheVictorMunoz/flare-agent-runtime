@@ -9,8 +9,18 @@
  * The engine never signs, never broadcasts and never mutates policy.
  */
 
-import { toFunctionSelector } from 'viem';
+import { keccak256, toFunctionSelector } from 'viem';
 import { actionHash } from '../actions/hash.js';
+import { receiversOf, tryDecodeCalldata } from '../actions/normalize.js';
+import { ERC4626_VALUE_SELECTORS } from '../flare/protocol-abi.js';
+import { isStrictXrplClassicAddress } from '../fassets/underlying-address.js';
+import {
+  decodePackedUserOperation,
+  decodeUserOperationCalls,
+  describeUserOperationCalls,
+  type PackedUserOperation,
+  type UserOperationCall,
+} from '../smart-accounts/index.js';
 import { movesValue, riskClassOf, type AgentAction } from '../actions/types.js';
 import type { Clock } from '../core/clock.js';
 import type { Hex, PolicyDecision, RiskClass } from '../core/types.js';
@@ -82,6 +92,25 @@ export interface EvaluationContext {
   selfXrplAccount?: string;
   /** The FAssets Core Vault XRPL address, read from the AssetManager. */
   directMintingPaymentAddress?: string;
+  /**
+   * Whether FAssets direct minting can complete now (no emergency pause), read
+   * from the AssetManager. A payment to the Core Vault is denied unless this is
+   * `true`.
+   */
+  directMintingOpen?: boolean;
+  /**
+   * Set by the runtime when it could not read the Core Vault address for an
+   * XRPL payment. A tagged payment is then refused: if the destination were the
+   * Core Vault, FAssets would mint to the tag's registered recipient, and that
+   * can no longer be ruled out.
+   */
+  coreVaultUnknown?: boolean;
+  /**
+   * The Flare personal account of the paying XRPL account, read from
+   * MasterAccountController. A Smart Account instruction runs its calls from
+   * here, so it counts as "self" for their receivers. Supplied by the runtime.
+   */
+  smartAccountPersonalAccount?: string;
 }
 
 export interface Evaluation {
@@ -201,15 +230,38 @@ export function valueOf(action: AgentAction): ValueSummary {
         decimals: action.decimals,
         symbol: action.symbol,
       };
-    case 'contract_call':
+    case 'contract_call': {
+      // Raw ERC-4626 calldata moves vault assets or shares, not just the native
+      // value attached. Its unit is not known here, so it is unpriced and USD
+      // limits fail closed (C3). The runtime turns calls on owner-listed vaults
+      // into typed vault actions, which it can price.
+      const vaultAmount = erc4626AmountOf(action.data);
+      if (vaultAmount !== undefined) {
+        return {
+          assetKey: assetKeyFor(action.network, action.contract),
+          amount: vaultAmount,
+          decimals: undefined,
+          ...(BigInt(action.value) > 0n ? { nativeValue: action.value } : {}),
+        };
+      }
       return nativeValueOf(action.network, action.value);
+    }
     case 'vault_deposit':
     case 'vault_withdraw':
-    case 'vault_redeem':
+      // Amounts in asset units, priced by the asset's decimals as read from
+      // chain. Before C3 this assumed 18, which priced a 6-decimal asset 10^12
+      // too low. No asset or no decimals means unpriced.
       return {
         assetKey: assetKeyFor(action.network, action.asset ?? action.vault),
         amount: action.amount,
-        decimals: 18,
+        decimals: action.asset ? action.decimals : undefined,
+      };
+    case 'vault_redeem':
+      // Shares, not assets: unpriced unless converted, so USD limits fail closed.
+      return {
+        assetKey: assetKeyFor(action.network, action.vault),
+        amount: action.amount,
+        decimals: undefined,
       };
     case 'x402_payment':
       return {
@@ -273,6 +325,7 @@ export class PolicyEngine {
       gas: this.policy.gas,
       x402: this.policy.x402,
       xrpl: this.policy.xrpl,
+      smartAccounts: this.policy.smartAccounts,
       fcc: this.policy.fcc,
       approval: this.policy.approval,
       simulation: this.policy.simulation,
@@ -295,6 +348,8 @@ export class PolicyEngine {
     this.checkX402(action, reasons);
     this.checkXrpl(action, context, reasons);
     this.checkProtocolReceivers(action, context, reasons);
+    this.checkCoreVaultPayment(action, context, reasons);
+    this.checkSmartAccountInstructions(action, context, reasons, approvalReasons);
     this.checkFcc(action, reasons);
 
     const usdAmount = await this.resolvePrice(action, value);
@@ -529,8 +584,22 @@ export class PolicyEngine {
       );
     }
 
+    this.checkMethodAllowed(contract, signature, selector, reasons);
+  }
+
+  /**
+   * `contracts.block`, then `contracts.allow` by contract and method. `prefix`
+   * labels the reason, for calls nested inside a Smart Account instruction.
+   */
+  private checkMethodAllowed(
+    contract: string,
+    signature: string | undefined,
+    selector: string | undefined,
+    reasons: string[],
+    prefix = '',
+  ): void {
     if (matchesList(contract, this.policy.contracts.block)) {
-      reasons.push(`contract ${contract} is on the blocked contracts list`);
+      reasons.push(`${prefix}contract ${contract} is on the blocked contracts list`);
       return;
     }
 
@@ -543,7 +612,9 @@ export class PolicyEngine {
         entry.address !== undefined && entry.address.toLowerCase() === contract.toLowerCase(),
     );
     if (!rule) {
-      reasons.push(`contract ${contract} is not in contracts.allow and contracts.default is deny`);
+      reasons.push(
+        `${prefix}contract ${contract} is not in contracts.allow and contracts.default is deny`,
+      );
       return;
     }
 
@@ -559,7 +630,7 @@ export class PolicyEngine {
 
     if (!methodAllowed) {
       reasons.push(
-        `method ${signature ?? selector} is not allowed on contract ${contract} (allowed: ${rule.methods.join(', ')})`,
+        `${prefix}method ${signature ?? selector} is not allowed on contract ${contract} (allowed: ${rule.methods.join(', ')})`,
       );
     }
   }
@@ -767,9 +838,29 @@ export class PolicyEngine {
     reasons: string[],
   ): void {
     const evmReceivers: string[] = [];
+    /** Addresses whose holdings the action spends; each must be this agent. */
+    const owners: string[] = [];
 
-    if (action.type === 'contract_call' && action.beneficiaries) {
-      evmReceivers.push(...action.beneficiaries);
+    if (action.type === 'contract_call') {
+      if (action.beneficiaries) evmReceivers.push(...action.beneficiaries);
+      if (action.owners) owners.push(...action.owners);
+    }
+
+    // ERC-4626: the receiver gets the shares or assets; the owner's are spent.
+    // Before C3 a typed vault action never checked either.
+    if (
+      action.type === 'vault_deposit' ||
+      action.type === 'vault_withdraw' ||
+      action.type === 'vault_redeem'
+    ) {
+      evmReceivers.push(action.receiver);
+      if (action.type !== 'vault_deposit') {
+        if (action.owner === undefined) {
+          reasons.push(`${action.type} does not name the owner whose shares it spends`);
+        } else {
+          owners.push(action.owner);
+        }
+      }
     }
 
     if (action.type === 'xrpl_payment') {
@@ -790,7 +881,10 @@ export class PolicyEngine {
           );
         }
         const coreVault = context.directMintingPaymentAddress;
-        if (!coreVault) {
+        // A fallback address (last read, or pinned) is good enough to apply the
+        // Core Vault rules but not to send XRP to: if the vault moved, the XRP
+        // would go to an address that no longer mints.
+        if (!coreVault || context.coreVaultUnknown === true) {
           reasons.push(
             'payment carries a direct-minting memo but the Core Vault address could not be read; refusing rather than guessing',
           );
@@ -818,11 +912,24 @@ export class PolicyEngine {
         `value would go to ${receiver}, which is neither this agent's wallet nor on recipients.allow`,
       );
     }
+    for (const owner of owners) {
+      if (self === undefined || owner.toLowerCase() !== self) {
+        reasons.push(
+          `the call spends the vault shares of ${owner}, which is not this agent's wallet${self === undefined ? ' (this agent’s address is unknown)' : ''}`,
+        );
+      }
+    }
 
     if (action.type === 'fasset_redeem' && action.redeemerUnderlyingAddress !== undefined) {
       const payout = action.redeemerUnderlyingAddress;
       const rules = this.policy.xrpl;
-      if (matchesList(payout, rules.blockedDestinations)) {
+      if (!isStrictXrplClassicAddress(payout)) {
+        // A byte-order mark, a stray character or a bad checksum makes the
+        // redemption fail on the XRPL side after the FXRP is burned (C6).
+        reasons.push(
+          `redemption payout address ${JSON.stringify(payout)} is not a valid classic XRPL address`,
+        );
+      } else if (matchesList(payout, rules.blockedDestinations)) {
         reasons.push(`redemption payout address ${payout} is blocked`);
       } else if (
         payout !== context.selfXrplAccount &&
@@ -831,6 +938,262 @@ export class PolicyEngine {
         reasons.push(
           `redemption pays out to ${payout}, which is neither this agent's XRPL account nor in xrpl.allowedDestinations`,
         );
+      }
+    }
+  }
+
+  /**
+   * Rules for every XRPL payment to the FAssets Core Vault (direct-minting)
+   * address, whatever it carries (C1).
+   *
+   * `DirectMintingFacet._decodeTarget` reads the destination tag before the
+   * memo: a tag with a registered minting recipient mints to that recipient and
+   * ignores the memo, and a donation tag hands the XRP to the Core Vault. Before
+   * C1 a tag with no memo skipped every receiver check and the pause check. Now
+   * a tag is refused, minting must be known to be open, and the payment must
+   * carry exactly one memo that policy reads: a direct-minting reference, or a
+   * Smart Account instruction (governed by `smartAccounts`).
+   */
+  private checkCoreVaultPayment(
+    action: AgentAction,
+    context: EvaluationContext,
+    reasons: string[],
+  ): void {
+    if (action.type !== 'xrpl_payment') return;
+    const coreVault = context.directMintingPaymentAddress;
+    if (context.coreVaultUnknown === true && action.destinationTag !== undefined) {
+      reasons.push(
+        'the FAssets Core Vault address could not be read, so this tagged payment cannot be ruled out as a Core Vault payment (a tag there mints to the registered recipient of the tag); refusing rather than guessing. Retry when the Flare RPC is reachable',
+      );
+      return;
+    }
+    if (!coreVault || action.destination !== coreVault) return;
+
+    if (action.destinationTag !== undefined) {
+      reasons.push(
+        `payment to the Core Vault ${coreVault} carries destination tag ${action.destinationTag}; FAssets mints to the tag's registered recipient (or keeps the XRP as a donation) and ignores the memo, so a tag to the Core Vault is refused`,
+      );
+    }
+    if (context.directMintingOpen === false) {
+      reasons.push(
+        'FAssets is under an emergency pause; XRP sent to the Core Vault now could not be minted until it lifts',
+      );
+    } else if (context.directMintingOpen !== true) {
+      reasons.push(
+        'payment goes to the Core Vault but whether FAssets minting is open could not be established; refusing rather than guessing',
+      );
+    }
+    const memos = action.memos ?? [];
+    const readable =
+      memos.length === 1 &&
+      memos[0] !== undefined &&
+      (isDirectMintingMemo(memos[0].data) || instructionOpcodeOf(memos[0].data) !== undefined);
+    if (!readable) {
+      reasons.push(
+        'a payment to the Core Vault must carry exactly one memo, a direct-minting reference or a Smart Account instruction; without one FAssets mints to an account policy did not check',
+      );
+    }
+  }
+
+  /**
+   * Smart Account `0xFE` / `0xFF` memo instructions (C2).
+   *
+   * An instruction makes the payer's personal account on Flare run arbitrary
+   * calls. Before C2 only the XRP amount, destination and executor fee were
+   * checked, a bare `0xFE` hash was accepted, and `targets` was never read, so
+   * a 1 XRP payment could authorize a call that drains the personal account.
+   *
+   * Now: denied unless `smartAccounts.allowInstructions`. When allowed, the full
+   * operation must be on the action (inline in a `0xFF` memo, or alongside a
+   * `0xFE` memo whose hash it must match); its `callData` must decode as
+   * `executeUserOp(Call[])`; every call is checked like a contract call from
+   * the personal account; and even a clean instruction needs the owner's
+   * approval, with the decoded calls in the approval reasons.
+   */
+  private checkSmartAccountInstructions(
+    action: AgentAction,
+    context: EvaluationContext,
+    reasons: string[],
+    approvalReasons: string[],
+  ): void {
+    if (action.type !== 'xrpl_payment') return;
+    const memos = (action.memos ?? []).filter(
+      (memo) => instructionOpcodeOf(memo.data) !== undefined,
+    );
+    if (memos.length === 0) return;
+    if (!this.policy.smartAccounts.allowInstructions) {
+      reasons.push(
+        'payment carries a Smart Account 0xFE/0xFF instruction memo and smartAccounts.allowInstructions is false',
+      );
+      return;
+    }
+    const memo = memos[0];
+    if (memos.length !== 1 || memo === undefined) {
+      reasons.push('payment carries more than one Smart Account instruction memo');
+      return;
+    }
+    const data = memo.data.replace(/^0x/i, '').toLowerCase();
+    if (!/^([0-9a-f]{2})+$/.test(data) || data.length < 20) {
+      // Also reported by checkExecutorFees for untyped memos; a typed memo is
+      // skipped there, so the denial must not depend on it.
+      reasons.push('Smart Account instruction memo is not whole-byte hex with a 10-byte header');
+      return;
+    }
+    const opcode = data.slice(0, 2);
+    const summary = action.smartAccountInstruction;
+
+    let encoded: Hex;
+    if (opcode === 'ff') {
+      encoded = `0x${data.slice(20)}`;
+      if (summary?.userOperation !== undefined && lower(summary.userOperation) !== encoded) {
+        reasons.push('Smart Account summary carries a different user operation from the 0xFF memo');
+        return;
+      }
+    } else {
+      if (summary?.userOperation === undefined) {
+        reasons.push(
+          'Smart Account 0xFE memo commits to a user operation policy cannot see; a bare hash is refused, supply the full userOperation',
+        );
+        return;
+      }
+      encoded = lower(summary.userOperation) as Hex;
+      if (!/^0x([0-9a-f]{2})*$/.test(encoded) || keccak256(encoded) !== `0x${data.slice(20)}`) {
+        reasons.push('the 0xFE memo hash is not the hash of the supplied user operation');
+        return;
+      }
+    }
+
+    let operation: PackedUserOperation;
+    let calls: UserOperationCall[];
+    try {
+      operation = decodePackedUserOperation(encoded);
+      calls = decodeUserOperationCalls(operation.callData);
+    } catch (error) {
+      reasons.push(
+        `Smart Account instruction cannot be decoded: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+    if (operation.initCode !== '0x') {
+      reasons.push('Smart Account user operation carries initCode, which policy cannot evaluate');
+    }
+
+    const personal = context.smartAccountPersonalAccount;
+    if (!personal) {
+      reasons.push(
+        "the payer's Smart Account personal account could not be read; refusing rather than guessing who the calls act for",
+      );
+      return;
+    }
+    if (
+      summary?.personalAccount !== undefined &&
+      lower(summary.personalAccount) !== lower(personal)
+    ) {
+      reasons.push(
+        `Smart Account summary names personal account ${summary.personalAccount}, but the payer's is ${personal}`,
+      );
+    }
+    if (lower(operation.sender) !== lower(personal)) {
+      reasons.push(
+        `user operation sender ${operation.sender} is not the payer's personal account ${personal}`,
+      );
+    }
+
+    const selves = [personal, context.selfEvmAddress]
+      .filter((entry): entry is string => Boolean(entry))
+      .map((entry) => entry.toLowerCase());
+    calls.forEach((call, index) => this.checkInstructionCall(call, index, selves, reasons));
+
+    const described = describeUserOperationCalls(calls);
+    if (summary?.calls !== undefined && !sameJson(summary.calls, described)) {
+      reasons.push('Smart Account summary lists different calls from the user operation');
+    }
+    if (
+      summary?.targets !== undefined &&
+      !sameJson(
+        summary.targets.map((target) => target.toLowerCase()),
+        calls.map((call) => call.target.toLowerCase()),
+      )
+    ) {
+      reasons.push('Smart Account summary lists different targets from the user operation');
+    }
+
+    const listing =
+      described.length === 0
+        ? 'no calls'
+        : described
+            .map(
+              (call, index) =>
+                `#${index + 1} ${call.target} ${call.function} args [${call.args.join(', ')}] value ${call.value} wei`,
+            )
+            .join('; ');
+    approvalReasons.push(
+      `Smart Account instruction: personal account ${personal} would run ${described.length} call(s), always shown to the owner: ${listing}`,
+    );
+  }
+
+  /** One call inside a Smart Account instruction, made by the personal account. */
+  private checkInstructionCall(
+    call: UserOperationCall,
+    index: number,
+    selves: readonly string[],
+    reasons: string[],
+  ): void {
+    const prefix = `instruction call #${index + 1} to ${call.target}: `;
+    const { allow, block } = this.policy.recipients;
+    const receiver = (address: string, role: string) => {
+      if (matchesList(address, block)) {
+        reasons.push(`${prefix}${role} ${address} is on the blocked recipients list`);
+      } else if (!selves.includes(address.toLowerCase()) && !matchesList(address, allow)) {
+        reasons.push(
+          `${prefix}${role} ${address} is neither this agent's wallet, its personal account, nor on recipients.allow`,
+        );
+      }
+    };
+
+    if (call.data === '0x') {
+      if (matchesList(call.target, this.policy.contracts.block)) {
+        reasons.push(`${prefix}contract ${call.target} is on the blocked contracts list`);
+      }
+      receiver(call.target, 'native value goes to');
+      return;
+    }
+    const decoded = call.data.length >= 10 ? tryDecodeCalldata(call.data) : null;
+    if (!decoded) {
+      reasons.push(
+        `${prefix}calldata could not be decoded to a known function; undecodable calls inside an instruction are always refused`,
+      );
+      return;
+    }
+    const selector = call.data.slice(0, 10).toLowerCase();
+    this.checkMethodAllowed(call.target, decoded.signature, selector, reasons, prefix);
+
+    const fasset = FASSET_VALUE_SELECTORS.get(selector);
+    if (fasset) {
+      reasons.push(`${prefix}FAssets ${fasset} is not supported inside an instruction`);
+    }
+    if (ERC20_VALUE_SELECTORS.has(selector)) {
+      const index = selector === '0x23b872dd' ? 1 : 0; // transferFrom(from, to, amount)
+      const to = decoded.args[index];
+      if (to === undefined) {
+        reasons.push(`${prefix}could not read the ERC-20 recipient`);
+      } else {
+        receiver(to, `${decoded.signature} sends to`);
+      }
+    }
+    let named: ReturnType<typeof receiversOf>;
+    try {
+      named = receiversOf(call.data);
+    } catch (error) {
+      reasons.push(`${prefix}${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    for (const beneficiary of named?.beneficiaries ?? []) {
+      receiver(beneficiary, 'value goes to');
+    }
+    for (const owner of named?.owners ?? []) {
+      if (!selves.includes(owner.toLowerCase())) {
+        reasons.push(`${prefix}spends the vault shares of ${owner}, which is not this agent`);
       }
     }
   }
@@ -1039,6 +1402,29 @@ export class PolicyEngine {
     }
     return windows;
   }
+}
+
+/** `fe` or `ff` when the memo payload is a Smart Account custom instruction. */
+function instructionOpcodeOf(data: string): 'fe' | 'ff' | undefined {
+  const opcode = data.replace(/^0x/i, '').slice(0, 2).toLowerCase();
+  return opcode === 'fe' || opcode === 'ff' ? opcode : undefined;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * The amount argument of raw ERC-4626 `deposit` / `mint` / `withdraw` /
+ * `redeem` calldata, decided by selector and decoded with the built-in ABI.
+ */
+function erc4626AmountOf(data: Hex): string | undefined {
+  const selector = data.slice(0, 10).toLowerCase();
+  if (!ERC4626_VALUE_SELECTORS.has(selector)) return undefined;
+  const decoded = tryDecodeCalldata(data);
+  // Undecodable: the zero placeholder keeps it unpriced; the call is refused
+  // elsewhere (receiversOf throws for malformed receiver calldata).
+  return decoded?.args[0] ?? '0';
 }
 
 function isDirectMintingMemo(data: string): boolean {

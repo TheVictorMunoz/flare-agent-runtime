@@ -22,7 +22,11 @@ import { silentLogger } from '../../src/core/logger.js';
 import { ASSET_MANAGER_ABI } from '../../src/fassets/abi.js';
 import type { Address, Hex } from '../../src/core/types.js';
 import type { TypedDataRequest } from '../../src/signers/types.js';
-import { encodeInstructionMemo } from '../../src/smart-accounts/index.js';
+import {
+  PERSONAL_ACCOUNT_ABI,
+  encodeInstructionMemo,
+  encodePackedUserOperation,
+} from '../../src/smart-accounts/index.js';
 import type { AuthorizationGrant } from '../../src/wallet/agent-wallet.js';
 import { X402Client } from '../../src/x402/client.js';
 import { encodeBase64Json } from '../../src/x402/headers.js';
@@ -622,12 +626,33 @@ describe('T8 / typed-data fields', () => {
 
 const XRPL_ACCOUNT = 'rEhh6f9rj5UUBhFzGGaxS5zYU2CCqKFXBC';
 const XRPL_DESTINATION = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
+// Since C2 an instruction needs the full user operation (never a bare hash),
+// `smartAccounts.allowInstructions`, and owner approval. The operation here is
+// an empty executeUserOp batch from the payer's personal account.
+const PERSONAL_ACCOUNT: Address = '0x00000000000000000000000000000000000000aa';
+const USER_OPERATION = {
+  sender: PERSONAL_ACCOUNT,
+  nonce: 0n,
+  initCode: '0x' as Hex,
+  callData: encodeFunctionData({
+    abi: PERSONAL_ACCOUNT_ABI,
+    functionName: 'executeUserOp',
+    args: [[]],
+  }),
+  accountGasLimits: `0x${'00'.repeat(32)}` as Hex,
+  preVerificationGas: 0n,
+  gasFees: `0x${'00'.repeat(32)}` as Hex,
+  paymasterAndData: '0x' as Hex,
+  signature: '0x' as Hex,
+};
+const SMART_ACCOUNT_CONTEXT = { smartAccountPersonalAccount: PERSONAL_ACCOUNT };
+
 const memo = (fee: bigint, walletId = 1) =>
   encodeInstructionMemo({
     opcode: '0xFE',
     walletId,
     executorFeeUBA: fee,
-    userOperationHash: `0x${'11'.repeat(32)}` as Hex,
+    userOperation: USER_OPERATION,
   });
 
 const xrplPolicy = () =>
@@ -640,6 +665,7 @@ const xrplPolicy = () =>
       requireSmartAccountDestination: false,
       allowedNetworks: ['testnet'],
     },
+    smartAccounts: { allowInstructions: true },
   });
 
 function xrplAction(fee = 10n) {
@@ -657,6 +683,7 @@ function xrplAction(fee = 10n) {
       walletId: 1,
       executorFeeUBA: fee.toString(),
       masterAccountController: VAULT,
+      userOperation: encodePackedUserOperation(USER_OPERATION),
     },
   };
 }
@@ -684,9 +711,16 @@ describe('T8 / XRPL fields and the Smart Account memo', () => {
     tx: Record<string, unknown>,
     options: { ledgerIndexAtPrepare?: number; mutate?: (action: object) => void } = {},
   ) => {
-    const { wallet, xrplSigner } = buildHarness(xrplPolicy());
+    const { wallet, approvals, xrplSigner } = buildHarness(xrplPolicy());
     const action = xrplAction();
-    const grant = await wallet.authorize(action);
+    // Every instruction needs the owner: approve it, then redeem the approval.
+    const approvalId = await wallet.authorize(action, SMART_ACCOUNT_CONTEXT).then(
+      () => undefined,
+      (error: unknown) => (error instanceof ApprovalRequiredError ? error.approvalId : undefined),
+    );
+    if (!approvalId) throw new Error('an instruction must require owner approval');
+    await approvals.approve(approvalId);
+    const grant = await wallet.authorize(action, { ...SMART_ACCOUNT_CONTEXT, approvalId });
     options.mutate?.(action);
     options.mutate?.(grant.action);
     const outcome = await wallet

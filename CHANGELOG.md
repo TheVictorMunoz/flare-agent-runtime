@@ -32,18 +32,44 @@ First release.
   built by the Flare MCP server, decoding calldata and memos rather than trusting
   the builder's summary.
 - **XRPL.** Signed and prepare-only payments with a bounded transaction
-  envelope.
+  envelope. The development XRPL signer refuses XRPL mainnet unless
+  `FLARE_AGENT_ALLOW_MAINNET=true`.
 - **FAssets.** Core Vault minting, legacy collateral reservation, minting
-  payment preparation and redemption preparation.
-- **Smart Accounts.** Account lookup and `0xFE`/`0xFF` memo instructions.
+  payment preparation and redemption preparation. A payment to the Core Vault
+  needs exactly one direct-minting or Smart Account instruction memo, no
+  destination tag, and minting known to be open. The redemption payout address
+  must be a valid classic XRPL address.
+- **Smart Accounts.** Account lookup and `0xFE`/`0xFF` memo instructions, off
+  unless `smartAccounts.allowInstructions` is set. An instruction takes the full
+  `PackedUserOperation`; each `executeUserOp` call is checked against
+  `contracts` and `recipients`, and the owner approves every instruction with
+  the decoded calls shown.
+- **ERC-4626.** Receiver and owner checks on raw calls and `vault_*` actions.
+  `deposit` and `withdraw` are priced with the asset decimals read from chain;
+  `mint` and `redeem` share amounts are unpriced.
 - **x402.** Client for the x402 v2 `exact` scheme with EIP-3009, compatible with
   `@x402/fetch` / `@x402/evm` v2. Policy check before signing, authorization
-  stored before sending, reconciliation by nonce.
+  stored before sending, reconciliation by nonce. Policy and the stored
+  endpoint use the URL that issued the 402; the paid request does not follow
+  redirects. Any outcome after signing other than a 2xx with a readable
+  `PAYMENT-RESPONSE` leaves the payment `unknown` and raises
+  `X402ReconciliationRequiredError`.
+- **Outbound HTTP.** `http.maxResponseBytes` caps response bodies. A
+  cross-origin redirect drops caller headers and the body.
 - **ProofRails.** Receipt polling and evidence verification with per-check
-  results.
+  results. The `EvidenceAnchor` contract and chain 14 are pinned, and `verified`
+  requires a signed bundle whose manifest lists every archive file.
+  `verifyReceipt` and `runtime.verifyEvidence` accept `expectedTransactionHash`
+  (check `receipt_matches_payment`); `bundle_receipt_id` checks that the bundle
+  names the requested receipt.
 - **Reconciliation.** `runtime.reconcile()` and `flare-agent reconcile` settle
   open EVM, XRPL and x402 records from the chain. `flare_status` lists open
-  records under `openActions`.
+  records under `openActions`. A reservation that never reached the signer is
+  reported as `in_progress` until it is older than `inFlightLeaseMs`.
+- **Owner output.** The CLI and log lines escape control and bidi characters.
+  MCP text and URL inputs with control or invisible formatting characters are
+  refused. `flare-agent mcp` warns when the policy file or store is inside its
+  working directory.
 - **Workflows.** Persisted cross-chain workflows that stop at
   `needs_reconciliation` instead of repeating an interrupted value-moving step.
 - **MCP server** with 29 tools, an owner CLI, and an agent skill in
@@ -70,7 +96,17 @@ Defaults for a new policy:
 | `http.allowedSchemes` | `['https:']` | Plain HTTP is refused |
 | `http.allowPrivateNetworks` | `false` | Internal addresses are refused |
 | `http.maxRedirects` | `3` | Each redirect is checked |
+| `http.maxResponseBytes` | 4 MiB (at most 64 MiB) | Larger response bodies are cancelled |
+| `smartAccounts.allowInstructions` | `false` | Every `0xFE`/`0xFF` memo instruction is denied |
 | `fcc.enabled` | `false` | FCC is off |
+
+Defaults outside the policy file:
+
+| Setting | Default | Effect |
+|---|---|---|
+| x402 reconcile grace | 120 s of chain time | An unused authorization is released only when the chain's block time is this far past `validBefore` |
+| `reconcile({ inFlightLeaseMs })` | 10 minutes | A never-signed reservation younger than this stays open as `in_progress` |
+| `ProofRailsClient` `maxResponseBytes` | 1 MiB | Larger ProofRails JSON responses are refused |
 
 Rules that apply regardless of `recipients.default`:
 
@@ -79,7 +115,12 @@ Rules that apply regardless of `recipients.default`:
 - An FXRP redemption must pay out to this wallet's XRPL account or an address
   in `xrpl.allowedDestinations`.
 - AssetManager value-moving calls are refused as raw contract calls.
-- No XRP is sent to the Core Vault while FAssets is under an emergency pause.
+- No XRP is sent to the Core Vault while FAssets is under an emergency pause,
+  or while the pause state cannot be read.
+- A destination tag on a payment to the Core Vault is refused. While the Core
+  Vault address cannot be read, every tagged XRPL payment is refused.
+- An ERC-4626 receiver must be this wallet or in `recipients.allow`, and the
+  owner whose shares are spent must be this wallet.
 - An action is refused while an identical action is still open, under any
   idempotency key (x402 excepted).
 
@@ -88,12 +129,61 @@ Rules that apply regardless of `recipients.default`:
 - Evidence verification downloads `bundle_url` only from the ProofRails API
   origin and does not follow redirects. A receipt could previously direct the
   verifier to any absolute URL.
+- `flare_status`, `networkInfo().rpcUrl` and `RpcError` report the RPC origin
+  only. Configured RPC and XRPL endpoints are reduced to their origin in
+  redacted output, and query parameters such as `dkey` and `apikey` are
+  redacted.
+- When the live Core Vault address cannot be read, the runtime falls back to
+  the last address read in the process, then to the address pinned for the
+  network (`KNOWN_CORE_VAULT_ADDRESSES`), and refuses any tagged XRPL payment,
+  any payment to that address and any direct-minting memo until the live read
+  succeeds.
+- `runtime.callTool` evaluates and authorizes an owner-registered tool's action
+  with the same preparation and chain context as `evaluate()` and `execute()`.
+- The ProofRails anchor RPC URL is registered for redaction like the main RPC.
+- CI pins third-party GitHub Actions to commit SHAs and checks out with
+  `persist-credentials: false`.
 - `ws` is overridden to 8.23.1 in this repository's lockfile to fix
   GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong responses).
   `viem` up to 2.58.8 pins `ws` 8.21.0, so an npm `overrides` entry in this
   package does not apply to applications that install it. Applications should
   add `"overrides": { "ws": "8.23.1" }` to their own `package.json` until `viem`
   updates its pin.
+
+### Changed
+
+- `Store.updateSpendState` returns a boolean and refuses transitions out of
+  `confirmed`, `failed` and `released`, except `failed` or `released` to
+  `confirmed`.
+- `ReconcileOutcome.outcome` includes `in_progress`.
+- `NetworkInfo.rpcUrl` is the RPC origin, not the full URL.
+- The SQLite store adds the `authorizer` and `spend_id` columns to
+  `x402_payments` on startup. Existing rows are kept and read back without them.
+- The `smart_account_prepare_instruction` and
+  `smart_account_execute_instruction` MCP tools take `userOperation` in place of
+  `userOperationHash`. `SmartAccounts.prepareInstruction` no longer takes
+  `targets` and refuses a `userOperationHash` without `userOperation`.
+- Base-unit amounts must be canonical integers with no leading zeros.
+- `flare-agent smart-account prepare` takes `--user-op <file.json>` (the full
+  `PackedUserOperation` as JSON, integers as decimal strings) in place of
+  `--uop-hash`.
+- `flare-agent reconcile` accepts `--in-flight-lease-minutes <n>`.
+- The MCP `proofrails_verify` tool accepts `expectedTransactionHash`.
+- CLI commands that build a runtime report their errors through the same
+  redacted error output as the others; some previously escaped it.
+- `EVIDENCE_ANCHOR_ADDRESS`, `EVIDENCE_ANCHOR_CHAIN_ID`, `PERSONAL_ACCOUNT_ABI`,
+  `decodePackedUserOperation`, `decodeUserOperationCalls`,
+  `parseUserOperationJson` and `userOperationInputSchema` are exported from the
+  package root.
+
+### Security review
+
+A five-part internal review in December 2026 found 16 defects (4 high, 7
+medium, 5 low) and a set of hardening items. A second independent review of the
+fixes found three more fail-open paths around the FAssets Core Vault and
+owner-registered tools. All are fixed in this release, each with a regression
+test in `tests/attack/*-audit-2026-12.test.ts`. The reviews were done by the
+project, not by an independent firm.
 
 ### Notes
 

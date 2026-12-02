@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { systemClock, type Clock } from '../core/clock.js';
 import { safeStringify } from '../core/json.js';
 import type { Hex, JsonObject, SpendState } from '../core/types.js';
-import { evaluateReservation } from './accounting.js';
+import { evaluateReservation, spendTransitionRefusal } from './accounting.js';
 import type {
   ApprovalRecord,
   AuditRecord,
@@ -28,6 +28,7 @@ import type {
   ReserveSpendOutcome,
   ReserveSpendRequest,
   SpendRecord,
+  SpendStateUpdate,
   Store,
   WorkflowRecord,
   X402PaymentRecord,
@@ -110,7 +111,9 @@ CREATE TABLE IF NOT EXISTS x402_payments (
   business_reference TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  meta TEXT NOT NULL DEFAULT '{}'
+  meta TEXT NOT NULL DEFAULT '{}',
+  authorizer TEXT,
+  spend_id TEXT
 );
 CREATE INDEX IF NOT EXISTS x402_idem ON x402_payments(idempotency_key);
 
@@ -167,6 +170,45 @@ export class SqliteStore implements Store {
 
   async init(): Promise<void> {
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * Additive migrations for databases created by an earlier version.
+   *
+   * `CREATE TABLE IF NOT EXISTS` leaves an existing table as it was, so a
+   * column added to SCHEMA is added here too. Only nullable columns are ever
+   * added; nothing is dropped or rewritten.
+   */
+  private migrate(): void {
+    // Under a write lock, so two processes opening the same old database at
+    // once cannot both try to add a column. A "duplicate column" error from a
+    // process that migrated in between is the outcome we wanted, not a failure.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = new Set(
+        (this.db.prepare(`PRAGMA table_info(x402_payments)`).all() as Row[]).map((row) =>
+          text(row, 'name'),
+        ),
+      );
+      for (const [column, type] of [
+        ['authorizer', 'TEXT'],
+        ['spend_id', 'TEXT'],
+      ] as const) {
+        if (columns.has(column)) continue;
+        try {
+          this.db.exec(`ALTER TABLE x402_payments ADD COLUMN ${column} ${type}`);
+        } catch (error) {
+          if (!/duplicate column/i.test(error instanceof Error ? error.message : String(error))) {
+            throw error;
+          }
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   async close(): Promise<void> {
@@ -295,22 +337,38 @@ export class SqliteStore implements Store {
   async updateSpendState(
     id: string,
     state: SpendState,
-    patch: { txHash?: string; meta?: JsonObject } = {},
-  ): Promise<void> {
-    this.transaction(() => {
+    patch: SpendStateUpdate = {},
+  ): Promise<boolean> {
+    // BEGIN IMMEDIATE holds the write lock from the read to the write, so the
+    // guard is checked against the row that is actually updated, even when
+    // another process shares the file (D1).
+    return this.transaction(() => {
       const row = this.db.prepare(`SELECT * FROM spend WHERE id = ?`).get(id) as Row | undefined;
-      if (!row) return;
+      if (!row) return false;
       const current = this.rowToSpend(row);
-      const meta = patch.meta ? { ...current.meta, ...patch.meta } : current.meta;
-      this.db
-        .prepare(`UPDATE spend SET state = ?, updated_at = ?, tx_hash = ?, meta = ? WHERE id = ?`)
+      if (spendTransitionRefusal(current, state, patch.expect) !== undefined) return false;
+      const correctedFrom =
+        current.state !== state && current.state !== 'reserved' && current.state !== 'submitted'
+          ? current.state
+          : undefined;
+      const meta = {
+        ...current.meta,
+        ...(patch.meta ?? {}),
+        ...(correctedFrom ? { correctedFrom } : {}),
+      };
+      const result = this.db
+        .prepare(
+          `UPDATE spend SET state = ?, updated_at = ?, tx_hash = ?, meta = ? WHERE id = ? AND state = ?`,
+        )
         .run(
           state,
           this.clock.nowIso(),
           patch.txHash ?? current.txHash ?? null,
           safeStringify(meta),
           id,
+          current.state,
         );
+      return Number(result.changes) === 1;
     });
   }
 
@@ -513,6 +571,8 @@ export class SqliteStore implements Store {
       status: text(row, 'status') as X402PaymentRecord['status'],
       transactionHash: optionalText(row, 'transaction_hash'),
       payer: optionalText(row, 'payer'),
+      authorizer: optionalText(row, 'authorizer'),
+      spendId: optionalText(row, 'spend_id'),
       receiptId: optionalText(row, 'receipt_id'),
       receiptUrl: optionalText(row, 'receipt_url'),
       verifierUrl: optionalText(row, 'verifier_url'),
@@ -530,8 +590,8 @@ export class SqliteStore implements Store {
         `INSERT INTO x402_payments (id, idempotency_key, action_hash, endpoint, network, token,
            amount, pay_to, facilitator, nonce, valid_until, status, transaction_hash, payer,
            receipt_id, receipt_url, verifier_url, receipt_status, business_reference,
-           created_at, updated_at, meta)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           created_at, updated_at, meta, authorizer, spend_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         record.id,
@@ -556,6 +616,8 @@ export class SqliteStore implements Store {
         record.createdAt,
         record.updatedAt,
         safeStringify(record.meta),
+        record.authorizer ?? null,
+        record.spendId ?? null,
       );
   }
 

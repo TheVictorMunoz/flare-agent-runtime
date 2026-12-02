@@ -25,8 +25,22 @@
  * executor.
  */
 
-import { encodeAbiParameters, keccak256, parseAbiParameters, type PublicClient } from 'viem';
-import type { SmartAccountInstructionSummary, XrplPaymentAction } from '../actions/types.js';
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionData,
+  keccak256,
+  parseAbi,
+  parseAbiParameters,
+  type PublicClient,
+} from 'viem';
+import { tryDecodeCalldata } from '../actions/normalize.js';
+import type {
+  SmartAccountInstructionSummary,
+  UserOperationCallSummary,
+  XrplPaymentAction,
+} from '../actions/types.js';
 import { NotFoundError, UnsupportedActionError } from '../core/errors.js';
 import type { Address, Hex } from '../core/types.js';
 import type { ContractRegistry } from '../flare/registry.js';
@@ -63,6 +77,97 @@ export interface PackedUserOperation {
 const PACKED_USER_OPERATION_PARAMS = parseAbiParameters(
   '(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature)',
 );
+
+/**
+ * The PersonalAccount entry point a user operation's `callData` invokes: an
+ * ERC-7579 style batch, `executeUserOp(Call[])`, per
+ * `@flarenetwork/smart-accounts-encoder` and the live Coston2 memo test.
+ */
+export const PERSONAL_ACCOUNT_ABI = parseAbi([
+  'struct Call { address target; uint256 value; bytes data; }',
+  'function executeUserOp(Call[] calls) payable',
+]);
+
+/** One call a user operation makes from the personal account. */
+export interface UserOperationCall {
+  target: Address;
+  value: bigint;
+  data: Hex;
+}
+
+/**
+ * Decode an ABI-encoded PackedUserOperation. Strict: the input must be exactly
+ * the canonical encoding of what it decodes to, so no trailing or aliased
+ * bytes can carry something policy did not read.
+ */
+export function decodePackedUserOperation(encoded: Hex): PackedUserOperation {
+  let operation: PackedUserOperation;
+  try {
+    const [decoded] = decodeAbiParameters(PACKED_USER_OPERATION_PARAMS, encoded);
+    operation = { ...decoded } as PackedUserOperation;
+  } catch {
+    throw new UnsupportedActionError('user operation is not an ABI-encoded PackedUserOperation');
+  }
+  if (encodePackedUserOperation(operation).toLowerCase() !== encoded.toLowerCase()) {
+    throw new UnsupportedActionError('user operation is not canonically encoded');
+  }
+  return operation;
+}
+
+/**
+ * The calls a user operation's `callData` makes. Throws when the callData is
+ * not a canonical `executeUserOp(Call[])` call, since policy cannot then say
+ * what the operation does.
+ */
+export function decodeUserOperationCalls(callData: Hex): UserOperationCall[] {
+  let calls: readonly { target: Address; value: bigint; data: Hex }[];
+  try {
+    const decoded = decodeFunctionData({ abi: PERSONAL_ACCOUNT_ABI, data: callData });
+    if (decoded.functionName !== 'executeUserOp') throw new Error('not executeUserOp');
+    calls = decoded.args[0];
+  } catch {
+    throw new UnsupportedActionError(
+      'user operation callData is not an executeUserOp(Call[]) batch, so policy cannot read what it calls',
+    );
+  }
+  const result = calls.map((call) => ({
+    target: call.target,
+    value: call.value,
+    data: call.data.toLowerCase() as Hex,
+  }));
+  const reencoded = encodeFunctionData({
+    abi: PERSONAL_ACCOUNT_ABI,
+    functionName: 'executeUserOp',
+    args: [result],
+  });
+  if (reencoded.toLowerCase() !== callData.toLowerCase()) {
+    throw new UnsupportedActionError('user operation callData is not canonically encoded');
+  }
+  return result;
+}
+
+/** Owner-facing description of each call: target, function, arguments, value. */
+export function describeUserOperationCalls(
+  calls: readonly UserOperationCall[],
+): UserOperationCallSummary[] {
+  return calls.map((call) => {
+    if (call.data === '0x') {
+      return {
+        target: call.target,
+        value: call.value.toString(),
+        function: 'native transfer',
+        args: [],
+      };
+    }
+    const decoded = call.data.length >= 10 ? tryDecodeCalldata(call.data) : null;
+    return {
+      target: call.target,
+      value: call.value.toString(),
+      function: decoded?.signature ?? `unknown${call.data.slice(0, 10)}`,
+      args: decoded?.args ?? [],
+    };
+  });
+}
 
 export interface TokenBalance {
   token: Address;
@@ -346,6 +451,13 @@ export class SmartAccounts {
    * Returns a normalized action, so the XRP movement is evaluated by the same
    * policy engine as everything else. The fact that an action spans XRPL and
    * Flare does not exempt it.
+   *
+   * The full `userOperation` is required. A bare `userOperationHash` is
+   * refused: the hash commits the personal account to calls policy could never
+   * see (C2). The encoded operation and its decoded calls ride on the action,
+   * where policy re-derives them from the memo bytes, checks every call, and
+   * requires owner approval. Policy denies every instruction unless the owner
+   * set `smartAccounts.allowInstructions`.
    */
   async prepareInstruction(options: {
     xrplAccount: string;
@@ -358,14 +470,32 @@ export class SmartAccounts {
     walletId: number;
     /** Fee the executor takes, in UBA (drops for FXRP). */
     executorFeeUBA: bigint;
+    /** The full operation. Required: policy decodes and checks its calls. */
     userOperation?: PackedUserOperation;
+    /**
+     * Refused on its own. When given with `userOperation` it must equal that
+     * operation's hash.
+     */
     userOperationHash?: Hex;
-    /** Flare contracts the operation will call. Policy allowlists apply. */
-    targets?: readonly Address[];
     destinationTag?: number;
     taskId?: string;
     idempotencyKey?: string;
   }): Promise<XrplPaymentAction> {
+    const operation = options.userOperation;
+    if (!operation) {
+      throw new UnsupportedActionError(
+        options.userOperationHash
+          ? 'A bare userOperationHash is refused: pass the full userOperation, so policy can decode and check what it calls'
+          : 'A Smart Account instruction needs the full userOperation',
+      );
+    }
+    const encodedOperation = encodePackedUserOperation(operation);
+    if (
+      options.userOperationHash !== undefined &&
+      options.userOperationHash.toLowerCase() !== keccak256(encodedOperation).toLowerCase()
+    ) {
+      throw new UnsupportedActionError('userOperationHash is not the hash of userOperation');
+    }
     const controller = await this.controllerAddress();
     const personalAccount = await this.getPersonalAccount(options.xrplAccount);
 
@@ -394,13 +524,33 @@ export class SmartAccounts {
       }
     }
 
+    if (
+      options.destinationTag !== undefined &&
+      this.directMintingAddress &&
+      destination === (await this.directMintingAddress())
+    ) {
+      // DirectMintingFacet reads a destination tag before the memo: a tag with
+      // a registered recipient mints there and the instruction never runs (C1).
+      throw new UnsupportedActionError(
+        'A payment to the FAssets direct-minting address must not carry a destination tag',
+      );
+    }
+
     const memo = encodeInstructionMemo({
       opcode: options.opcode,
       walletId: options.walletId,
       executorFeeUBA: options.executorFeeUBA,
-      ...(options.userOperation ? { userOperation: options.userOperation } : {}),
-      ...(options.userOperationHash ? { userOperationHash: options.userOperationHash } : {}),
+      userOperation: operation,
     });
+
+    // Best effort for display; policy decodes again from the bytes and denies
+    // what it cannot read.
+    let calls: UserOperationCallSummary[] | undefined;
+    try {
+      calls = describeUserOperationCalls(decodeUserOperationCalls(operation.callData));
+    } catch {
+      calls = undefined;
+    }
 
     const summary: SmartAccountInstructionSummary = {
       opcode: memo.opcode,
@@ -409,7 +559,8 @@ export class SmartAccounts {
       masterAccountController: controller,
       personalAccount,
       ...(memo.userOperationHash ? { userOperationHash: memo.userOperationHash } : {}),
-      ...(options.targets ? { targets: options.targets } : {}),
+      userOperation: encodedOperation,
+      ...(calls ? { calls, targets: calls.map((call) => call.target) } : {}),
     };
 
     return {

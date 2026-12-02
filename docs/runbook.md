@@ -21,6 +21,14 @@ anything is retried.
 6. Confirm the store is durable. If `node:sqlite` cannot be loaded, the runtime
    logs a warning at startup and uses an in-memory store, and daily limits reset
    on every restart.
+7. Keep the policy file and the store in a directory the agent cannot write.
+   Pass them with `flare-agent mcp --policy <path> --store <path>`, or
+   `FLARE_AGENT_POLICY` and `FLARE_AGENT_STORE` for `flare-agent-mcp.mjs`.
+   `flare-agent mcp` warns on stderr when either is inside its working
+   directory.
+8. Leave `smartAccounts.allowInstructions` off unless the agent needs Smart
+   Account instructions. Their calls are not counted against spending limits;
+   the owner approves each one.
 
 ## `reconcile`
 
@@ -33,17 +41,32 @@ per record:
 
 | Record | Check | Outcome |
 |---|---|---|
-| EVM, never signed | No signed transaction stored and signing never started | `released` |
+| EVM, never signed | No signed transaction stored and signing never started | `released` once older than the in-flight lease (10 minutes); `in_progress` before that |
 | EVM, signing started but no signed transaction stored | None possible | `unknown` |
 | EVM, signed | Receipt found | `confirmed` (success) or `released` (reverted) |
 | EVM, signed | No receipt; account nonce already used | `unknown`: check another RPC node |
 | EVM, signed | No receipt; nonce not used | The stored signed bytes are broadcast again (`rebroadcast`) |
-| XRPL, no transaction hash | Never submitted | `released` |
+| XRPL, no transaction hash | Never submitted | `released` once older than the in-flight lease; `in_progress` before that |
 | XRPL, submitted | `tx` lookup over the recorded ledger range | `confirmed` if validated as successful; `released` if validated as failed, or if the ledger reports it absent and the validated ledger is past its `LastLedgerSequence`; otherwise left open |
-| x402 | EIP-3009 `authorizationState` for the nonce | `settled` if the nonce is used; `expired_unused` if unused and past `validBefore`; otherwise left open |
+| x402 | EIP-3009 `authorizationState` for the nonce, read for the address that signed it, with the timestamp of the block read | `settled` if the nonce is used; `expired_unused` if unused and the block time is more than 120 s past `validBefore`; otherwise `pending` and left open |
 
 Records with outcome `unknown` stay open and continue to block the same action.
 Resolve them by checking a block explorer or a second RPC node.
+
+`in_progress` means the reservation never reached the signer (EVM) or submission
+(XRPL) but is younger than the in-flight lease, so an execution in another
+process may still be waiting on a nonce or fee RPC. Run `reconcile` again after
+the lease. `flare-agent reconcile --in-flight-lease-minutes <n>` (or
+`runtime.reconcile({ inFlightLeaseMs })` from code) changes the lease; lower it
+only when no execution can be running against the same store.
+An execution that reaches the signer after its reservation was released stops
+with `RECONCILIATION_REQUIRED` and signs nothing.
+
+An x402 payment released as `expired_unused` is read once more on a later
+`reconcile`. If the nonce turns out to be used, the payment is marked `settled`,
+the spend is confirmed again and an error is logged: check for a second payment
+of the same obligation. Without chain time from the RPC, no x402 hold is
+released.
 
 `flare_status` (MCP) lists open records under `openActions`, with the
 idempotency key, action type, state, transaction hash and creation time.
@@ -65,6 +88,9 @@ Raised in these cases:
   `reconcile`. If this recurs, application code is probably not calling
   `settle()` or `release()` on an error path.
 - **A workflow step was interrupted.** See [Workflows](#workflows).
+- **The reservation was closed before signing.** `reconcile` in another
+  process released it while this execution waited. Nothing was signed or sent;
+  authorize the action again if it is still wanted.
 
 Do not delete the store to clear this error. The store is the only record of
 what may have been signed.
@@ -72,6 +98,10 @@ what may have been signed.
 ## `X402_RECONCILIATION_REQUIRED`
 
 The payment authorization was signed and may have reached the facilitator.
+Raised for any outcome after signing other than a 2xx with a readable
+`PAYMENT-RESPONSE`: a non-2xx status (3xx and 4xx included), a lost response,
+an unreadable `PAYMENT-RESPONSE`, or a paid response over
+`http.maxResponseBytes`.
 
 1. List payments:
    ```bash
@@ -128,7 +158,8 @@ npm install flare-agent-runtime@<version>
 
 The SQLite schema is additive within 0.1.x, so an older version can read a store
 written by a newer one. A release that changes the schema will say so in
-`CHANGELOG.md`.
+`CHANGELOG.md`. Columns added by a newer version (for example `authorizer` and
+`spend_id` on `x402_payments`) are added automatically on startup.
 
 A rollback can restore a less strict default. `CHANGELOG.md` lists every change
 to a default under **Security defaults**. Before rolling back across such a
@@ -157,6 +188,9 @@ The runtime does not send alerts. Signals to monitor in logs and the store:
 | `node:sqlite` fallback warning at startup | Limits are not persisted |
 | Sudden rise in `POLICY_DENIED` | The agent's behaviour or the policy changed |
 | `SIGNER_UNAVAILABLE` mentioning an envelope or fee | Transactions are being presented outside the policy |
+| Error log `x402 authorization previously released as expired was USED on chain` | A payment settled after its hold was released; check for a second payment |
+| `in_progress` outcomes that persist across runs | An execution is stuck between authorization and signing |
+| Warning that the policy file or store is inside the working directory | The agent may be able to edit its own limits |
 
 ## Operator responsibilities
 

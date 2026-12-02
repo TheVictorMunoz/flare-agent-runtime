@@ -10,12 +10,20 @@
  * The MCP server exposes the first and never the second.
  */
 
-import { ERC20_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
+import { ERC20_ABI, ERC4626_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
 import { parseUnsignedTransaction, parseXrplPaymentPlan } from './actions/prepared.js';
 import { actionHash } from './actions/hash.js';
-import { isEvmAction, movesValue, type AgentAction, type EvmAction } from './actions/types.js';
+import {
+  isEvmAction,
+  movesValue,
+  type AgentAction,
+  type EvmAction,
+  type VaultAction,
+} from './actions/types.js';
+import { readRedeemerUnderlyingAddress } from './fassets/underlying-address.js';
 import { AuditLog } from './core/audit.js';
 import { systemClock, type Clock } from './core/clock.js';
+import { registerSensitiveEndpoint } from './core/redact.js';
 import {
   ConfigurationError,
   SignerUnavailableError,
@@ -34,6 +42,7 @@ import {
   getAddress,
   http,
   parseAbi,
+  toFunctionSelector,
   toFunctionSignature,
   type Abi,
 } from 'viem';
@@ -42,6 +51,7 @@ import {
   chainIdFor,
   isFlareNetworkName,
   networkConfig,
+  resolveRpcUrl,
   type FlareNetworkName,
 } from './flare/chains.js';
 import { FlareClient } from './flare/client.js';
@@ -69,7 +79,7 @@ import {
 import type { Policy } from './policy/schema.js';
 import { ProofRailsClient } from './proofrails/client.js';
 import { EvidenceVerifier } from './proofrails/verify.js';
-import type { EvidenceVerification } from './proofrails/types.js';
+import type { EvidenceVerification, VerifyReceiptOptions } from './proofrails/types.js';
 import { DevEvmSigner } from './signers/evm-dev.js';
 import { DevXrplSigner } from './signers/xrpl-dev.js';
 import type { EvmSigner, XrplSigner } from './signers/types.js';
@@ -99,9 +109,31 @@ const EIP3009_STATE_ABI = parseAbi([
 export interface ReconcileOutcome {
   spendId: string;
   idempotencyKey: string;
-  outcome: 'confirmed' | 'released' | 'rebroadcast' | 'unknown';
+  /**
+   * `in_progress`: the record never reached the signer (or, for XRPL,
+   * submission) but is younger than the lease, so an execution may still be
+   * running. It is left open; run reconcile again after the lease.
+   */
+  outcome: 'confirmed' | 'released' | 'rebroadcast' | 'unknown' | 'in_progress';
   transactionHash?: string;
   detail: string;
+}
+
+/**
+ * How long `reconcile()` treats a reservation that has not reached the signer
+ * as possibly still in flight. An execution waits on nonce, fee and autofill
+ * RPCs between `authorize()` and signing; releasing its hold during that wait
+ * let a second action spend the same budget (D1).
+ */
+export const DEFAULT_RECONCILE_LEASE_MS = 10 * 60_000;
+
+export interface ReconcileOptions {
+  /**
+   * Leave never-signed reservations younger than this open, reported as
+   * `in_progress`. Defaults to {@link DEFAULT_RECONCILE_LEASE_MS}. Lower it only
+   * when no execution can be running against the same store.
+   */
+  inFlightLeaseMs?: number;
 }
 
 export interface CreateRuntimeOptions {
@@ -319,7 +351,17 @@ export class FlareAgentRuntime {
    * decimals and the engine treats it as unpriced.
    */
   async prepareForPolicy(input: ActionInput | AgentAction): Promise<AgentAction> {
-    const action = this.prepare(input);
+    let action = this.prepare(input);
+    if (action.type === 'contract_call') {
+      action = this.vaultActionFromCall(action) ?? action;
+    }
+    if (
+      action.type === 'vault_deposit' ||
+      action.type === 'vault_withdraw' ||
+      action.type === 'vault_redeem'
+    ) {
+      return this.withVaultMetadata(action);
+    }
     if (action.type !== 'token_transfer' && action.type !== 'token_approve') return action;
     if (action.network !== this.network) return action;
     const metadata = await this.flare.readTokenPolicyMetadata(action.token);
@@ -328,6 +370,75 @@ export class FlareAgentRuntime {
       ...action,
       decimals: metadata.decimals,
       ...(metadata.symbol ? { symbol: metadata.symbol } : {}),
+    };
+  }
+
+  /**
+   * Raw ERC-4626 calldata on a vault the owner listed in `contracts.allow`
+   * becomes a typed vault action, which policy can price from the vault's
+   * asset (C3). On any other contract it stays a `contract_call`: the engine
+   * still checks its receiver and owner, but treats its value as unpriced, so
+   * USD limits fail closed. Only listed vaults are trusted to report their own
+   * asset. `mint` stays a contract call; it is denominated in shares.
+   */
+  private vaultActionFromCall(
+    action: Extract<AgentAction, { type: 'contract_call' }>,
+  ): VaultAction | undefined {
+    if (action.network !== this.network || action.value !== '0') return undefined;
+    const listed = this.policy.contracts.allow.some(
+      (rule) => rule.address?.toLowerCase() === action.contract.toLowerCase(),
+    );
+    if (!listed) return undefined;
+    const selector = action.selector.toLowerCase();
+    const kind = VAULT_SELECTORS.get(selector);
+    if (!kind) return undefined;
+    let decoded: { functionName: string; args: readonly unknown[] };
+    try {
+      decoded = decodeFunctionData({ abi: ERC4626_ABI, data: action.data }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    const [amount, receiver, owner] = decoded.args as [bigint, Address, Address | undefined];
+    return {
+      type: kind,
+      domain: 'evm',
+      network: action.network,
+      chainId: action.chainId,
+      vault: action.contract,
+      amount: amount.toString(),
+      receiver,
+      ...(kind !== 'vault_deposit' && owner ? { owner } : {}),
+      signature: action.signature,
+      selector: action.selector,
+      data: action.data,
+      ...(action.from ? { from: action.from } : {}),
+      ...(action.taskId ? { taskId: action.taskId } : {}),
+      ...(action.idempotencyKey ? { idempotencyKey: action.idempotencyKey } : {}),
+    };
+  }
+
+  /**
+   * The vault's asset and that asset's decimals, read from chain and
+   * overriding anything the caller stated. Unreadable means unpriced.
+   */
+  private async withVaultMetadata(action: VaultAction): Promise<VaultAction> {
+    const { asset: _asset, decimals: _decimals, ...rest } = action;
+    if (action.network !== this.network) return rest;
+    let asset: Address;
+    try {
+      asset = (await this.flare.publicClient.readContract({
+        address: action.vault,
+        abi: ERC4626_ABI,
+        functionName: 'asset',
+      })) as Address;
+    } catch {
+      return rest;
+    }
+    const metadata = await this.flare.readTokenPolicyMetadata(asset).catch(() => undefined);
+    return {
+      ...rest,
+      asset,
+      ...(metadata && action.type !== 'vault_redeem' ? { decimals: metadata.decimals } : {}),
     };
   }
 
@@ -664,9 +775,12 @@ export class FlareAgentRuntime {
    * Accepts the `payment` from the Flare MCP server's
    * `fassets_prepare_minting_payment` (Core Vault minting) or any
    * `{ destination, amountDrops, memoData?, destinationTag? }`. A direct-minting
-   * memo is decoded so policy can check who receives the FXRP. Any other memo
-   * to the Core Vault is refused here: Smart Account instructions go through the
-   * Smart Account tools, which check what the instruction calls.
+   * memo is decoded so policy can check who receives the FXRP. A payment to the
+   * Core Vault is refused here unless it carries a direct-minting memo and no
+   * destination tag, and while FAssets is paused. Smart Account instructions do
+   * not go through this path: they need the full user operation, which the
+   * Smart Account tools take, `smartAccounts.allowInstructions`, and owner
+   * approval of the decoded calls.
    */
   async actionFromXrplPayment(
     input: unknown,
@@ -681,18 +795,29 @@ export class FlareAgentRuntime {
     }
     const memo = plan.memoData ? plan.memoData.replace(/^0x/i, '').toUpperCase() : undefined;
     const directMinting = memo ? decodeDirectMintingMemo(memo) : undefined;
-    if (directMinting) {
+    const coreVault = (
+      await this.fassets.coreVaultAddress().catch(() => ({ address: undefined, live: undefined }))
+    ).address;
+    const toCoreVault = coreVault !== undefined && plan.destination === coreVault;
+    if (toCoreVault && plan.destinationTag !== undefined) {
+      // DirectMintingFacet reads the tag before the memo: a tag with a
+      // registered recipient mints to that recipient and a donation tag gives
+      // the XRP to the Core Vault. Either way the memo is ignored (C1).
+      throw new UnsupportedActionError(
+        'A payment to the Core Vault must not carry a destination tag: FAssets would mint to the tag’s registered recipient (or keep the XRP as a donation) and ignore the memo.',
+      );
+    }
+    if (directMinting || toCoreVault) {
       // XRP sent to the Core Vault while FAssets is paused cannot be minted
       // until the pause lifts, so refuse before anything is signed.
       await this.fassets.assertMintingOpen();
     }
-    if (memo && !directMinting) {
-      const coreVault = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
-      if (coreVault && plan.destination === coreVault) {
-        throw new UnsupportedActionError(
-          'This memo to the Core Vault is not a direct-minting reference. Smart Account instructions go through smart_account_prepare_instruction / smart_account_execute_instruction, which check what the instruction calls.',
-        );
-      }
+    if (toCoreVault && !directMinting) {
+      throw new UnsupportedActionError(
+        memo
+          ? 'This memo to the Core Vault is not a direct-minting reference. Smart Account instructions go through smart_account_prepare_instruction / smart_account_execute_instruction, which need the full user operation, smartAccounts.allowInstructions and owner approval.'
+          : 'A payment to the Core Vault needs a direct-minting memo naming the FXRP recipient; without one FAssets mints to an account policy did not check.',
+      );
     }
     return {
       type: 'xrpl_payment',
@@ -754,8 +879,12 @@ export class FlareAgentRuntime {
         agentVault,
       };
     }
+    // The payout address exactly as signed: viem's decoding strips a leading
+    // byte-order mark, which made an invalid address read as this agent's (C6).
+    // Throws unless it is a valid classic XRPL address.
+    const redeemer = readRedeemerUnderlyingAddress(data, 1);
     if (decoded.functionName === 'redeem') {
-      const [lots, redeemer] = decoded.args as [bigint, string];
+      const [lots] = decoded.args as [bigint];
       return {
         type: 'fasset_redeem',
         ...common,
@@ -764,7 +893,7 @@ export class FlareAgentRuntime {
         redeemerUnderlyingAddress: redeemer,
       };
     }
-    const [amountUBA, redeemer] = decoded.args as [bigint, string];
+    const [amountUBA] = decoded.args as [bigint];
     return {
       type: 'fasset_redeem',
       ...common,
@@ -797,22 +926,53 @@ export class FlareAgentRuntime {
    */
   private async receiverContext(action: AgentAction): Promise<EvaluationContext> {
     const needsEvm =
-      (action.type === 'contract_call' && action.beneficiaries !== undefined) ||
+      (action.type === 'contract_call' &&
+        (action.beneficiaries !== undefined || action.owners !== undefined)) ||
+      action.type === 'vault_deposit' ||
+      action.type === 'vault_withdraw' ||
+      action.type === 'vault_redeem' ||
       action.type === 'xrpl_payment';
     const needsXrpl = action.type === 'fasset_redeem';
-    const needsCoreVault = action.type === 'xrpl_payment' && (action.memos ?? []).length > 0;
-    if (!needsEvm && !needsXrpl && !needsCoreVault) return {};
-    const [selfEvmAddress, selfXrplAccount, directMintingPaymentAddress] = await Promise.all([
+    // Every XRPL payment: a tag-only payment to the Core Vault mints FXRP too (C1).
+    const needsCoreVault = action.type === 'xrpl_payment';
+    const [selfEvmAddress, selfXrplAccount, coreVault] = await Promise.all([
       needsEvm ? this.wallet.evmAddress().catch(() => undefined) : undefined,
       needsXrpl ? this.wallet.xrplAddress().catch(() => undefined) : undefined,
       needsCoreVault
-        ? this.fassets.directMintingPaymentAddress().catch(() => undefined)
+        ? this.fassets.coreVaultAddress().catch(() => ({ address: undefined, live: undefined }))
         : undefined,
     ]);
+    const directMintingPaymentAddress = coreVault?.address;
+    let directMintingOpen: boolean | undefined;
+    let smartAccountPersonalAccount: string | undefined;
+    if (action.type === 'xrpl_payment') {
+      if (directMintingPaymentAddress && action.destination === directMintingPaymentAddress) {
+        directMintingOpen = await this.fassets.assertMintingOpen().then(
+          () => true,
+          (error: unknown) =>
+            // A pause is a definite "no"; a failed read stays unknown, and the
+            // engine refuses both.
+            error instanceof UnsupportedActionError ? false : undefined,
+        );
+      }
+      const carriesInstruction = (action.memos ?? []).some((memo) =>
+        /^(0x)?f[ef]/i.test(memo.data),
+      );
+      if (carriesInstruction) {
+        smartAccountPersonalAccount = await this.smartAccounts
+          .getPersonalAccount(action.account)
+          .catch(() => undefined);
+      }
+    }
+    // Every key is present, undefined when unknown, so a caller's option of the
+    // same name spread earlier can never stand in for what the chain said.
     return {
-      ...(selfEvmAddress ? { selfEvmAddress } : {}),
-      ...(selfXrplAccount ? { selfXrplAccount } : {}),
-      ...(directMintingPaymentAddress ? { directMintingPaymentAddress } : {}),
+      selfEvmAddress,
+      selfXrplAccount,
+      directMintingPaymentAddress,
+      directMintingOpen,
+      smartAccountPersonalAccount,
+      coreVaultUnknown: needsCoreVault && !coreVault?.live,
     };
   }
 
@@ -875,15 +1035,23 @@ export class FlareAgentRuntime {
       );
     }
 
-    const action = await toAction(input as never, context);
+    // Through the same preparation and chain context as evaluate()/execute():
+    // without it the receiver and Core Vault rules have nothing to compare
+    // against and are skipped.
+    const action = await this.prepareForPolicy(await toAction(input as never, context));
+    const chainContext = {
+      ...(await this.smartAccountContext(action)),
+      ...(await this.receiverContext(action)),
+    };
     if (!movesValue(action)) {
       // The tool declared value movement but produced a free action. Evaluate
       // anyway so the declaration is not simply trusted.
-      await this.wallet.evaluate(action);
+      await this.wallet.evaluate(action, chainContext);
       return tool.execute(input as never, context);
     }
 
     const grant = await this.wallet.authorize(action, {
+      ...chainContext,
       requireSigner: false,
       ...(context.idempotencyKey ? { idempotencyKey: context.idempotencyKey } : {}),
     });
@@ -903,13 +1071,16 @@ export class FlareAgentRuntime {
   }
 
   /** Verify a ProofRails receipt and report every check performed. */
-  async verifyEvidence(receiptId: string): Promise<EvidenceVerification> {
+  async verifyEvidence(
+    receiptId: string,
+    options: VerifyReceiptOptions = {},
+  ): Promise<EvidenceVerification> {
     if (!this.evidenceVerifier) {
       throw new ConfigurationError(
         'ProofRails is not enabled on this runtime. Pass `proofrails: { enabled: true }` to createFlareAgentRuntime.',
       );
     }
-    return this.evidenceVerifier.verifyReceipt(receiptId);
+    return this.evidenceVerifier.verifyReceipt(receiptId, options);
   }
 
   /**
@@ -925,23 +1096,31 @@ export class FlareAgentRuntime {
    * - a signed transaction with no receipt and its nonce still free is
    *   rebroadcast from the stored bytes. That is the same signature, so it can
    *   never become a second payment;
-   * - a reservation that never reached the signer is `released`;
+   * - a reservation that never reached the signer is `released` once it is
+   *   older than the in-flight lease (`options.inFlightLeaseMs`, default 10
+   *   minutes); before that it is reported as `in_progress` and kept, because
+   *   an execution in another process may be waiting on a nonce or fee RPC
+   *   between authorize and signing (D1). The release is a guarded store
+   *   update, and an execution that reaches `markSigning` after it is refused
+   *   and never signs;
    * - a reservation that reached the signer but has no stored signature is left
    *   as it is and reported, because only an operator can tell whether that
    *   signature escaped.
    *
    * XRPL payments are settled from the ledger: validated means confirmed or
    * released by its result code; a payment the server proves absent from every
-   * ledger up to its LastLedgerSequence, now passed, is released. Anything
+   * ledger up to its LastLedgerSequence, now passed, is released. One with no
+   * hash never reached submission and follows the same lease rule. Anything
    * else stays open. x402 records are settled by `x402.reconcile()`.
    */
-  async reconcile(): Promise<ReconcileOutcome[]> {
+  async reconcile(options: ReconcileOptions = {}): Promise<ReconcileOutcome[]> {
+    const leaseMs = options.inFlightLeaseMs ?? DEFAULT_RECONCILE_LEASE_MS;
     const outcomes: ReconcileOutcome[] = [];
     const client = this.flare.publicClient;
     for (const record of await this.wallet.outstandingSignedActions()) {
       if (record.actionType.startsWith('x402')) continue;
       if (record.actionType === 'xrpl_payment') {
-        const outcome = await this.reconcileXrpl(record);
+        const outcome = await this.reconcileXrpl(record, leaseMs);
         if (outcome) outcomes.push(outcome);
         continue;
       }
@@ -956,11 +1135,21 @@ export class FlareAgentRuntime {
             outcome: 'unknown',
             detail: 'reached the signer but no signed transaction was stored',
           });
-        } else {
-          await this.store.updateSpendState(record.id, 'released', {
-            meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never reached the signer' },
+        } else if (record.state !== 'reserved' || record.txHash) {
+          // A hash or a submitted state means something was sent, whatever
+          // the missing marks say. Only an operator can settle that.
+          outcomes.push({
+            ...base,
+            outcome: 'unknown',
+            ...(record.txHash ? { transactionHash: record.txHash } : {}),
+            detail: `${record.state} with no stored signature; check the chain before settling`,
           });
-          outcomes.push({ ...base, outcome: 'released', detail: 'never reached the signer' });
+        } else {
+          outcomes.push(
+            await this.releaseIfStale(record, leaseMs, 'never reached the signer', {
+              metaAbsent: ['signingStartedAt', 'signedTransaction'],
+            }),
+          );
         }
         continue;
       }
@@ -971,16 +1160,20 @@ export class FlareAgentRuntime {
         .catch(() => undefined);
       if (receipt) {
         const state = receipt.status === 'success' ? 'confirmed' : 'released';
-        await this.store.updateSpendState(record.id, state, {
+        const applied = await this.store.updateSpendState(record.id, state, {
           txHash: signed.hash,
           meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: receipt.status },
         });
-        outcomes.push({
-          ...base,
-          outcome: state,
-          transactionHash: signed.hash,
-          detail: `receipt ${receipt.status}`,
-        });
+        outcomes.push(
+          applied
+            ? {
+                ...base,
+                outcome: state,
+                transactionHash: signed.hash,
+                detail: `receipt ${receipt.status}`,
+              }
+            : await this.changedUnderneath(record, signed.hash),
+        );
         continue;
       }
 
@@ -1013,21 +1206,78 @@ export class FlareAgentRuntime {
           continue;
         }
       }
-      await this.store.updateSpendState(record.id, 'submitted', {
+      const applied = await this.store.updateSpendState(record.id, 'submitted', {
         txHash: signed.hash,
         meta: { reconciledAt: this.clock.nowIso(), rebroadcast: true },
+        expect: { states: ['reserved', 'submitted'] },
       });
-      outcomes.push({
-        ...base,
-        outcome: 'rebroadcast',
-        transactionHash: signed.hash,
-        detail: 'same signed bytes sent again',
-      });
+      outcomes.push(
+        applied
+          ? {
+              ...base,
+              outcome: 'rebroadcast',
+              transactionHash: signed.hash,
+              detail: 'same signed bytes sent again',
+            }
+          : await this.changedUnderneath(record, signed.hash),
+      );
     }
     return outcomes;
   }
 
-  private async reconcileXrpl(record: SpendRecord): Promise<ReconcileOutcome | undefined> {
+  /**
+   * Release a reservation that never reached the signer (EVM) or submission
+   * (XRPL), but only once it is older than the lease, and only if it is still
+   * exactly that: the store applies the guard atomically, so an execution that
+   * marks the record between our read and our write wins, and one that marks
+   * it after our write is refused by the store and aborts before signing (D1).
+   */
+  private async releaseIfStale(
+    record: SpendRecord,
+    leaseMs: number,
+    reason: string,
+    guard: { metaAbsent?: readonly string[] },
+  ): Promise<ReconcileOutcome> {
+    const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
+    const lastTouched = Date.parse(record.updatedAt || record.createdAt);
+    const ageMs = this.clock.now() - (Number.isFinite(lastTouched) ? lastTouched : 0);
+    if (ageMs < leaseMs) {
+      return {
+        ...base,
+        outcome: 'in_progress',
+        detail: `${reason}, but reserved ${Math.max(0, Math.round(ageMs / 1000))}s ago, inside the ${Math.round(leaseMs / 1000)}s lease; an execution may still be running, so the hold stays. Run reconcile again after the lease.`,
+      };
+    }
+    const released = await this.store.updateSpendState(record.id, 'released', {
+      meta: { reconciledAt: this.clock.nowIso(), releaseReason: reason },
+      expect: { states: ['reserved'], noTxHash: true, ...guard },
+    });
+    return released
+      ? { ...base, outcome: 'released', detail: reason }
+      : this.changedUnderneath(record);
+  }
+
+  /** The record moved while reconcile was deciding; report what it is now. */
+  private async changedUnderneath(
+    record: SpendRecord,
+    transactionHash?: string,
+  ): Promise<ReconcileOutcome> {
+    const now = await this.store.getSpend(record.id);
+    const hash = transactionHash ?? now?.txHash;
+    return {
+      spendId: record.id,
+      idempotencyKey: record.idempotencyKey,
+      outcome:
+        now && (now.state === 'reserved' || now.state === 'submitted') ? 'in_progress' : 'unknown',
+      ...(hash ? { transactionHash: hash } : {}),
+      detail: `changed while reconciling; now ${now?.state ?? 'missing'}, left as it is`,
+    };
+  }
+
+  private async reconcileXrpl(
+    record: SpendRecord,
+    leaseMs: number,
+  ): Promise<ReconcileOutcome | undefined> {
     const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
     const submission = record.meta['xrplSubmission'] as
       | {
@@ -1038,11 +1288,16 @@ export class FlareAgentRuntime {
       | undefined;
     if (!record.txHash) {
       // Submission is recorded before the network call, so a payment with no
-      // hash was never sent: the signed blob died with the process.
-      await this.store.updateSpendState(record.id, 'released', {
-        meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never submitted' },
-      });
-      return { ...base, outcome: 'released', detail: 'never submitted' };
+      // hash past the lease was never sent: the signed blob died with the
+      // process. Inside the lease it may still be autofilling or signing.
+      if (record.state !== 'reserved') {
+        return {
+          ...base,
+          outcome: 'unknown',
+          detail: `${record.state} with no transaction hash; check the ledger before settling`,
+        };
+      }
+      return this.releaseIfStale(record, leaseMs, 'never submitted', {});
     }
     if (submission?.network && submission.network !== this.xrplOptions.network) return undefined;
     const final = await this.xrplClient().finalOutcome(
@@ -1054,11 +1309,13 @@ export class FlareAgentRuntime {
       return { ...base, outcome: 'unknown', transactionHash: record.txHash, detail: final.detail };
     }
     const state = final.outcome === 'success' ? 'confirmed' : 'released';
-    await this.store.updateSpendState(record.id, state, {
+    const applied = await this.store.updateSpendState(record.id, state, {
       txHash: record.txHash,
       meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: final.detail },
     });
-    return { ...base, outcome: state, transactionHash: record.txHash, detail: final.detail };
+    return applied
+      ? { ...base, outcome: state, transactionHash: record.txHash, detail: final.detail }
+      : this.changedUnderneath(record, record.txHash);
   }
 
   async close(): Promise<void> {
@@ -1134,6 +1391,9 @@ export async function createFlareAgentRuntime(
   );
 
   const flare = new FlareClient(network, options.rpcUrl ? { rpcUrl: options.rpcUrl } : {});
+  // A custom XRPL endpoint may carry a key in its path or query; redaction
+  // reduces it to its origin wherever it appears in output (D4).
+  if (options.xrpl?.endpoint) registerSensitiveEndpoint(options.xrpl.endpoint);
 
   const priceResolver =
     options.priceResolver ??
@@ -1247,6 +1507,21 @@ export async function createFlareAgentRuntime(
         args: [authorizer, nonce],
       })) as boolean;
     },
+    // The same read pinned to one block, with that block's timestamp, so x402
+    // reconciliation decides expiry by chain time (2026-12 audit A4).
+    readAuthorizationSnapshot: async (chainId, token, authorizer, nonce) => {
+      const reader = readerFor(chainId);
+      if (!reader) return undefined;
+      const block = await reader.getBlock({ blockTag: 'latest' });
+      const used = (await reader.readContract({
+        address: token,
+        abi: EIP3009_STATE_ABI,
+        functionName: 'authorizationState',
+        args: [authorizer, nonce],
+        blockNumber: block.number,
+      })) as boolean;
+      return { used, blockNumber: block.number, blockTimestamp: Number(block.timestamp) };
+    },
   });
 
   const proofrailsEnabled =
@@ -1266,9 +1541,14 @@ export async function createFlareAgentRuntime(
       })
     : undefined;
 
+  // The anchor lives on Flare mainnet whatever network the runtime runs on. Its
+  // RPC URL (FLARE_FLARE_RPC_URL on other networks) may carry a provider key.
+  const anchorRpcUrl = resolveRpcUrl('flare', network === 'flare' ? options.rpcUrl : undefined);
+  if (proofrails) registerSensitiveEndpoint(anchorRpcUrl);
   const evidenceVerifier = proofrails
     ? new EvidenceVerifier(proofrails, {
         logger,
+        anchorRpcUrl,
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       })
     : undefined;
@@ -1316,3 +1596,10 @@ export type { AuthorizationGrant };
 
 const ERC20_TRANSFER = '0xa9059cbb';
 const ERC20_APPROVE = '0x095ea7b3';
+
+/** ERC-4626 selectors the runtime turns into typed vault actions. */
+const VAULT_SELECTORS: ReadonlyMap<string, VaultAction['type']> = new Map([
+  [toFunctionSelector('deposit(uint256,address)').toLowerCase(), 'vault_deposit'],
+  [toFunctionSelector('withdraw(uint256,address,address)').toLowerCase(), 'vault_withdraw'],
+  [toFunctionSelector('redeem(uint256,address,address)').toLowerCase(), 'vault_redeem'],
+]);

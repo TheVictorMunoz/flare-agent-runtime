@@ -78,6 +78,17 @@ export interface EvidenceVerification {
   anchoredAt?: string | undefined;
 }
 
+/** Per-call options for `EvidenceVerifier.verifyReceipt`. */
+export interface VerifyReceiptOptions {
+  /**
+   * The settlement transaction of the payment this receipt is supposed to
+   * record. When set, the `tip_tx_hash` inside the signed bundle must equal it
+   * (check `receipt_matches_payment`), so a receipt id taken from a server's
+   * response cannot stand in for a different payment.
+   */
+  expectedTransactionHash?: string | undefined;
+}
+
 export interface EvidenceCheck {
   name: string;
   /** `pass`, `fail`, or `skipped` when the input for the check was unavailable. */

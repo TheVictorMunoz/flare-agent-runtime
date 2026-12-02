@@ -16,6 +16,7 @@
  */
 
 import { z } from 'zod';
+import { DEFAULT_MAX_RESPONSE_BYTES, MAX_RESPONSE_BYTES_CEILING } from '../core/bounded-body.js';
 
 const decimalString = z.string().regex(/^\d+(\.\d+)?$/, 'must be a non-negative decimal string');
 
@@ -284,6 +285,23 @@ export const policySchema = z
         maxLedgerValidityWindow: 200,
       }),
 
+    /**
+     * Flare Smart Account memo instructions (`0xFE` / `0xFF`).
+     *
+     * An instruction makes the agent's personal account on Flare run arbitrary
+     * calls, paid for by a small XRP payment. Off by default: every payment
+     * carrying an instruction memo is denied. When on, the full user operation
+     * must be supplied (never a bare hash), every call it makes is checked
+     * against `contracts` and `recipients`, and the owner must still approve
+     * each instruction after seeing the decoded calls (C2).
+     */
+    smartAccounts: z
+      .object({
+        allowInstructions: z.boolean().default(false),
+      })
+      .strict()
+      .prefault({ allowInstructions: false }),
+
     // FCC is paused (experimental export only), so it is off unless the owner
     // turns it on; a paused integration must not read as enabled.
     fcc: z
@@ -362,6 +380,18 @@ export const policySchema = z
         allowPrivateNetworks: z.boolean().default(false),
         /** Redirect hops to follow. Every hop is re-checked against this policy. */
         maxRedirects: z.number().int().min(0).max(10).default(3),
+        /**
+         * Largest response body the runtime reads from an agent-chosen URL.
+         * The stream is cancelled at this many bytes, so a hostile host cannot
+         * stream the wallet process out of memory. 4 MiB by default, 64 MiB
+         * at most.
+         */
+        maxResponseBytes: z
+          .number()
+          .int()
+          .positive()
+          .max(MAX_RESPONSE_BYTES_CEILING)
+          .default(DEFAULT_MAX_RESPONSE_BYTES),
       })
       .strict()
       .prefault({
@@ -369,6 +399,7 @@ export const policySchema = z
         allowedHosts: [],
         allowPrivateNetworks: false,
         maxRedirects: 3,
+        maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
       }),
   })
   .strict();

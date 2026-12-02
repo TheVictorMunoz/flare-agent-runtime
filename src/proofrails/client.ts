@@ -30,8 +30,16 @@ import {
   type VerifyRequest,
   type VerifyResponse,
 } from './types.js';
+import { readBoundedJson, readBoundedText } from './http.js';
 
 export const PROOFRAILS_DEFAULT_BASE_URL = 'https://app.proofrails.com';
+
+/**
+ * Largest ProofRails JSON response the client reads. A receipt is well under a
+ * kilobyte; the cap only exists so a hostile or broken server cannot make the
+ * runtime buffer an unbounded body.
+ */
+export const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export interface ProofRailsClientOptions {
   baseUrl?: string;
@@ -42,6 +50,8 @@ export interface ProofRailsClientOptions {
   logger: Logger;
   store: Store;
   timeoutMs?: number;
+  /** Ceiling on a JSON response body. Defaults to 1 MiB. */
+  maxResponseBytes?: number;
   /**
    * How the poll loop waits. Injectable so a test can drive a fixed clock
    * instead of sleeping in real time, and so the deadline check stays
@@ -68,6 +78,7 @@ export class ProofRailsClient {
   private readonly logger: Logger;
   private readonly store: Store;
   private readonly timeoutMs: number;
+  private readonly maxResponseBytes: number;
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: ProofRailsClientOptions) {
@@ -78,6 +89,7 @@ export class ProofRailsClient {
     this.logger = options.logger;
     this.store = options.store;
     this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   }
 
@@ -104,17 +116,21 @@ export class ProofRailsClient {
       method: init.method ?? 'GET',
       headers,
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      // A followed redirect would replay X-API-Key to wherever the Location
+      // header points, including another origin. The API does not redirect, so
+      // a redirect is an error rather than something to follow.
+      redirect: 'error',
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const text = await readBoundedText(response, 4096);
       throw new ProofRailsReceiptFailedError(
         `ProofRails ${init.method ?? 'GET'} ${path} returned HTTP ${response.status}: ${text.slice(0, 300)}`,
         { path, status: response.status },
       );
     }
-    return (await response.json()) as T;
+    return readBoundedJson<T>(response, this.maxResponseBytes, `ProofRails ${path} response`);
   }
 
   /** Service health. Public route. */

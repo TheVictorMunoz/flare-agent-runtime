@@ -22,6 +22,7 @@
 
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { DEFAULT_MAX_RESPONSE_BYTES } from './bounded-body.js';
 import { PolicyDeniedError } from './errors.js';
 
 export interface UrlPolicy {
@@ -46,6 +47,12 @@ export interface UrlPolicy {
   readonly allowPrivateNetworks: boolean;
   /** Maximum redirect hops. Every hop is re-checked from scratch. */
   readonly maxRedirects: number;
+  /**
+   * Largest response body, in bytes, a client reads before cancelling the
+   * stream. Optional so a hand-built policy keeps working; the default is
+   * `DEFAULT_MAX_RESPONSE_BYTES` (4 MiB).
+   */
+  readonly maxResponseBytes?: number;
 }
 
 export const DEFAULT_URL_POLICY: UrlPolicy = {
@@ -53,6 +60,7 @@ export const DEFAULT_URL_POLICY: UrlPolicy = {
   allowedHosts: [],
   allowPrivateNetworks: false,
   maxRedirects: 3,
+  maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
 };
 
 /** Resolve a hostname to addresses. Injectable so tests never touch DNS. */
@@ -196,6 +204,37 @@ export async function assertUrlAllowed(
   return addresses;
 }
 
+/** The request `guardedFetch` actually sent on its last hop. */
+export interface GuardedRequest {
+  url: string;
+  method: string;
+  /** Caller headers, or none once a hop crossed to another origin. */
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface GuardedFetchResult {
+  response: Response;
+  /** The URL that produced `response`, after any redirects. */
+  url: string;
+  /** What was sent to `url`, so a follow-up can go there directly. */
+  request: GuardedRequest;
+  /** True when at least one redirect was followed. */
+  redirected: boolean;
+}
+
+export interface GuardedFetchOptions {
+  /**
+   * `'error'` returns a 3xx response as it is instead of following it. The
+   * paid x402 request uses this: a redirect after signing is an unknown
+   * outcome, never a reason to deliver the signature somewhere else.
+   */
+  redirect?: 'follow' | 'error';
+}
+
+/** Header names that are body metadata and must not outlive the body. */
+const BODY_HEADERS = new Set(['content-type', 'content-length', 'content-encoding']);
+
 /**
  * Follow a request manually so every redirect hop is policy-checked.
  *
@@ -204,11 +243,113 @@ export async function assertUrlAllowed(
  * the caller supplied. Hops are taken one at a time with `redirect: 'manual'`
  * and each new location goes through `assertUrlAllowed` again.
  *
+ * A redirect never carries the caller's request to another origin. On a
+ * cross-origin hop every caller-supplied header (including `Authorization` and
+ * any payment header) and the body are dropped, and they stay dropped for the
+ * rest of the chain. A 301, 302 or 303 continues as a GET without a body; a
+ * 307 or 308 keeps the method and body only on the same origin, and a
+ * cross-origin 307/308 of a request with a body is refused rather than
+ * replayed empty.
+ *
  * Re-resolving on every hop is also the DNS-rebinding defence available at this
  * layer: a name that answered with a public address during the check and a
  * private one at connect time is caught on the next hop rather than never. The
  * residual single-hop rebinding window is a limitation of resolving and
  * connecting separately, and is documented in `docs/security.md`.
+ */
+export async function guardedFetchFollow(
+  fetchImpl: typeof fetch,
+  url: string,
+  request: Omit<GuardedRequest, 'url'> & { signal?: AbortSignal },
+  policy: UrlPolicy = DEFAULT_URL_POLICY,
+  resolve?: DnsResolver,
+  options: GuardedFetchOptions = {},
+): Promise<GuardedFetchResult> {
+  const { signal } = request;
+  let current: GuardedRequest = {
+    url,
+    method: request.method.toUpperCase(),
+    headers: { ...request.headers },
+    ...(request.body !== undefined ? { body: request.body } : {}),
+  };
+  let redirected = false;
+
+  for (let hop = 0; hop <= policy.maxRedirects; hop += 1) {
+    await assertUrlAllowed(current.url, policy, resolve);
+    const response = await fetchImpl(current.url, {
+      method: current.method,
+      headers: current.headers,
+      ...(current.body !== undefined ? { body: current.body } : {}),
+      ...(signal ? { signal } : {}),
+      redirect: 'manual',
+    });
+
+    const isRedirect = response.status >= 300 && response.status < 400;
+    const location = response.headers.get('location');
+    if (!isRedirect || !location || options.redirect === 'error') {
+      // The WHATWG-normalised form, so the URL that is stored, priced and shown
+      // to the owner is the one the parser fetched, never a raw spelling that
+      // still carries characters the parser drops.
+      return { response, url: new URL(current.url).href, request: current, redirected };
+    }
+
+    // The redirect's own body is never read.
+    await response.body?.cancel().catch(() => {});
+
+    if (hop === policy.maxRedirects) {
+      throw new PolicyDeniedError(
+        `Refusing to follow more than ${policy.maxRedirects} redirects from ${url}`,
+        { url, redirects: String(policy.maxRedirects) },
+      );
+    }
+
+    let next: URL;
+    try {
+      next = new URL(location, current.url);
+    } catch {
+      throw new PolicyDeniedError(`Redirect from ${url} has an invalid location`, { url });
+    }
+    const sameOrigin = next.origin === new URL(current.url).origin;
+    const keepsMethod = response.status === 307 || response.status === 308;
+
+    let method = current.method;
+    let body = current.body;
+    let headers = sameOrigin ? { ...current.headers } : {};
+
+    if (!keepsMethod) {
+      // 301/302/303: the follow-up is a GET (HEAD stays HEAD) with no body.
+      if (method !== 'HEAD') method = 'GET';
+      body = undefined;
+    } else if (!sameOrigin && (body !== undefined || !['GET', 'HEAD'].includes(method))) {
+      throw new PolicyDeniedError(
+        `Refusing to replay a ${method} request across origins on a ${response.status} redirect from ${url}`,
+        { url, location: `${next.origin}${next.pathname}` },
+      );
+    }
+    if (body === undefined) {
+      headers = Object.fromEntries(
+        Object.entries(headers).filter(([name]) => !BODY_HEADERS.has(name.toLowerCase())),
+      );
+    }
+
+    current = {
+      url: next.toString(),
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    };
+    redirected = true;
+  }
+
+  // Unreachable: the loop either returns or throws.
+  throw new PolicyDeniedError(`Redirect handling failed for ${url}`, { url });
+}
+
+/**
+ * `guardedFetchFollow`, returning only the response.
+ *
+ * Kept for callers that do not need the final URL. Headers given as anything
+ * other than a plain record are not supported; the body must be a string.
  */
 export async function guardedFetch(
   fetchImpl: typeof fetch,
@@ -217,25 +358,26 @@ export async function guardedFetch(
   policy: UrlPolicy = DEFAULT_URL_POLICY,
   resolve?: DnsResolver,
 ): Promise<Response> {
-  let target = url;
-
-  for (let hop = 0; hop <= policy.maxRedirects; hop += 1) {
-    await assertUrlAllowed(target, policy, resolve);
-    const response = await fetchImpl(target, { ...init, redirect: 'manual' });
-
-    const isRedirect = response.status >= 300 && response.status < 400;
-    const location = response.headers.get('location');
-    if (!isRedirect || !location) return response;
-
-    if (hop === policy.maxRedirects) {
-      throw new PolicyDeniedError(
-        `Refusing to follow more than ${policy.maxRedirects} redirects from ${url}`,
-        { url, redirects: String(policy.maxRedirects) },
-      );
-    }
-    target = new URL(location, target).toString();
+  const headers =
+    init.headers instanceof Headers
+      ? Object.fromEntries(init.headers.entries())
+      : Array.isArray(init.headers)
+        ? Object.fromEntries(init.headers)
+        : { ...(init.headers ?? {}) };
+  if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+    throw new TypeError('guardedFetch only supports string request bodies');
   }
-
-  // Unreachable: the loop either returns or throws.
-  throw new PolicyDeniedError(`Redirect handling failed for ${url}`, { url });
+  const result = await guardedFetchFollow(
+    fetchImpl,
+    url,
+    {
+      method: init.method ?? 'GET',
+      headers,
+      ...(typeof init.body === 'string' ? { body: init.body } : {}),
+      ...(init.signal ? { signal: init.signal } : {}),
+    },
+    policy,
+    resolve,
+  );
+  return result.response;
 }

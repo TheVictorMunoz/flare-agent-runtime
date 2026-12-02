@@ -15,7 +15,7 @@
  */
 
 import { actionHash } from '../actions/hash.js';
-import type { AgentAction } from '../actions/types.js';
+import type { AgentAction, UserOperationCallSummary } from '../actions/types.js';
 import type { Clock } from '../core/clock.js';
 import {
   ApprovalExpiredError,
@@ -39,6 +39,28 @@ export interface ApprovalSummaryFields {
   endpoint?: string;
   facilitator?: string;
   usdValue?: string | null;
+  /** Calls a Smart Account instruction makes, decoded from its user operation. */
+  calls?: readonly UserOperationCallSummary[];
+}
+
+/**
+ * The endpoint as the owner should see it: the WHATWG serialization, which
+ * percent-encodes control characters, spaces and non-ASCII in the path, query
+ * and fragment and punycodes the host. A schema's `url()` check accepts input
+ * that still carries raw ESC or newline characters, because the parser strips
+ * or encodes them only in its own copy (D2). Input that does not parse is
+ * percent-encoded whole.
+ */
+export function normalizeEndpoint(endpoint: string): string {
+  try {
+    return new URL(endpoint).href;
+  } catch {
+    try {
+      return encodeURI(endpoint);
+    } catch {
+      return '[unparseable endpoint]';
+    }
+  }
 }
 
 /** Owner-facing summary of what is being approved. */
@@ -80,11 +102,18 @@ export function summarizeAction(
         ...summary,
         network: action.caip2,
         destination: action.payTo,
-        endpoint: action.endpoint,
+        endpoint: normalizeEndpoint(action.endpoint),
         facilitator: action.facilitator,
       };
     case 'xrpl_payment':
-      return { ...summary, network: `xrpl:${action.xrplNetwork}`, destination: action.destination };
+      return {
+        ...summary,
+        network: `xrpl:${action.xrplNetwork}`,
+        destination: action.destination,
+        ...(action.smartAccountInstruction?.calls
+          ? { calls: action.smartAccountInstruction.calls }
+          : {}),
+      };
     case 'fasset_reserve_collateral':
     case 'fasset_execute_minting':
     case 'fasset_redeem':
@@ -103,7 +132,11 @@ export function summarizeAction(
         destination: action.xrplAccount,
       };
     case 'fcc_invoke':
-      return { ...summary, endpoint: action.endpoint, functionName: action.method };
+      return {
+        ...summary,
+        endpoint: normalizeEndpoint(action.endpoint),
+        functionName: action.method,
+      };
     default:
       return summary;
   }

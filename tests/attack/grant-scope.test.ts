@@ -98,7 +98,7 @@ describe('attack: a grant must not authorise a different transaction', () => {
       functionName: 'deposit',
       args: [1n, ALICE],
     });
-    const grant = await wallet.authorize(action);
+    const grant = await wallet.authorize(action, { selfEvmAddress: ALICE });
 
     await expect(
       wallet.signEvmTransaction(grant, {

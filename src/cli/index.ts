@@ -10,15 +10,18 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
-import type { Address, Hex } from '../core/types.js';
+import type { Address } from '../core/types.js';
 import { isFlareNetworkName, type FlareNetworkName } from '../flare/chains.js';
 import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
+import { parseUserOperationJson } from '../smart-accounts/user-operation-input.js';
 import { VERSION } from '../version.js';
+import { terminalSafe } from './terminal.js';
 
 const USAGE = `flare-agent: owner console for the Flare Agent Runtime
 
@@ -43,7 +46,8 @@ Commands:
   simulate --file <action.json>       Simulate an action described in JSON
   evaluate --file <action.json>       Evaluate an action against policy
   execute  --file <action.json>       Run the full pipeline for an action
-  reconcile                           Settle EVM, XRPL and x402 payments a run left open
+  reconcile [--in-flight-lease-minutes <n>]
+                                      Settle EVM, XRPL and x402 payments a run left open
 
   approvals list [--status <s>]       List approval requests
   approvals show <id>                 Show one approval request in full
@@ -60,7 +64,7 @@ Commands:
 
   smart-account lookup <xrpl-address>
   smart-account prepare <xrpl-address> --drops <n> --wallet-id <0-255> --executor-fee <uba>
-                       [--opcode 0xFE|0xFF] [--uop-hash 0x..]
+                       --user-op <file.json> [--opcode 0xFE|0xFF]
 
   fassets status
   fassets prepare-mint --lots <n> [--agent <address>]
@@ -133,12 +137,26 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { command, flags };
 }
 
+/**
+ * The one way the CLI writes results. Both forms pass through `terminalSafe`:
+ * JSON escapes C0 controls itself but not DEL, C1 or bidi characters, and a
+ * human-readable string may carry anything an agent put into a record (D2).
+ */
 function print(value: unknown, json: boolean): void {
   if (json || typeof value !== 'string') {
-    process.stdout.write(`${safeStringify(redact(value), 2)}\n`);
+    // A JSON string never holds a raw newline, so the newlines kept here are
+    // the indentation's own and the output still parses.
+    process.stdout.write(
+      `${terminalSafe(safeStringify(redact(value), 2) ?? 'null', { keepNewlines: true })}\n`,
+    );
   } else {
-    process.stdout.write(`${value}\n`);
+    process.stdout.write(`${terminalSafe(value, { keepNewlines: true })}\n`);
   }
+}
+
+/** Write to stderr with the same escaping as `print`. */
+function printError(text: string): void {
+  process.stderr.write(terminalSafe(text, { keepNewlines: true }));
 }
 
 function flagString(flags: ParsedArgs['flags'], name: string): string | undefined {
@@ -162,23 +180,26 @@ function renderApproval(record: {
   summary: Record<string, unknown>;
 }): string {
   const summary = record.summary;
+  // Each value is escaped on its own, newlines included, so no field can start
+  // a line of its own and pose as another field (D2).
+  const field = (value: unknown): string => terminalSafe(String(value ?? '-'));
   const lines = [
-    `Approval ${record.id}`,
-    `  status        ${record.status}`,
-    `  action        ${record.actionType}`,
-    `  network       ${String(summary['network'] ?? '-')}`,
-    `  amount        ${String(summary['amount'] ?? '-')} base units of ${String(summary['asset'] ?? '-')}`,
-    `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${String(summary['usdValue'])}`}`,
-    `  destination   ${String(summary['destination'] ?? '-')}`,
-    `  contract      ${String(summary['contract'] ?? '-')}`,
-    `  function      ${String(summary['functionName'] ?? '-')}`,
-    `  endpoint      ${String(summary['endpoint'] ?? '-')}`,
-    `  facilitator   ${String(summary['facilitator'] ?? '-')}`,
-    `  action hash   ${record.actionHash}`,
-    `  created       ${record.createdAt}`,
-    `  expires       ${record.expiresAt}`,
+    `Approval ${field(record.id)}`,
+    `  status        ${field(record.status)}`,
+    `  action        ${field(record.actionType)}`,
+    `  network       ${field(summary['network'])}`,
+    `  amount        ${field(summary['amount'])} base units of ${field(summary['asset'])}`,
+    `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${field(summary['usdValue'])}`}`,
+    `  destination   ${field(summary['destination'])}`,
+    `  contract      ${field(summary['contract'])}`,
+    `  function      ${field(summary['functionName'])}`,
+    `  endpoint      ${field(summary['endpoint'])}`,
+    `  facilitator   ${field(summary['facilitator'])}`,
+    `  action hash   ${field(record.actionHash)}`,
+    `  created       ${field(record.createdAt)}`,
+    `  expires       ${field(record.expiresAt)}`,
     `  required because:`,
-    ...record.reasons.map((reason) => `    - ${reason}`),
+    ...record.reasons.map((reason) => `    - ${field(reason)}`),
   ];
   return lines.join('\n');
 }
@@ -237,7 +258,7 @@ function resolvePolicySource(
   if (existsSync(defaultPath) || !READ_ONLY_COMMANDS.has(command)) return defaultPath;
 
   if (!quiet) {
-    process.stderr.write(
+    printError(
       `No ${defaultPath} found; continuing with a read-only policy because ${command} cannot move value.
 ` +
         `Commands that can spend require a policy file, or --policy <path>.
@@ -245,6 +266,42 @@ function resolvePolicySource(
     );
   }
   return defaultDryRunPolicy(network);
+}
+
+/**
+ * Warn when a file that decides what the agent may spend sits inside the
+ * directory the MCP server runs in, which is usually the agent's own project.
+ * The policy sets the limits and the store holds approvals; an agent that can
+ * edit either can widen its own budget. A warning, not a refusal: the
+ * quick-start layout keeps both there, and only the operator can move them.
+ */
+export function authorityFileWarnings(
+  files: { label: string; path: string }[],
+  cwd: string = process.cwd(),
+): string[] {
+  const warnings: string[] = [];
+  for (const file of files) {
+    const rel = relative(resolve(cwd), resolve(cwd, file.path));
+    const inside = rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    if (inside) {
+      warnings.push(
+        `Warning: the ${file.label} (${file.path}) is inside the working directory ${cwd}. ` +
+          `If the agent can write files here it can change its own limits or approvals. ` +
+          `Keep it in a directory the agent cannot write and pass --policy / --store.`,
+      );
+    }
+  }
+  return warnings;
+}
+
+/** `--in-flight-lease-minutes <n>` for `reconcile`; omitted means the runtime default. */
+function reconcileOptions(flags: ParsedArgs['flags']): { inFlightLeaseMs?: number } {
+  const raw = flagString(flags, 'in-flight-lease-minutes');
+  if (raw === undefined) return {};
+  if (!/^(0|[1-9]\d*)$/.test(raw)) {
+    throw new Error('--in-flight-lease-minutes must be a whole number of minutes');
+  }
+  return { inFlightLeaseMs: Number(raw) * 60_000 };
 }
 
 async function withRuntime<T>(
@@ -300,7 +357,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'reconcile':
         print(
           await withRuntime(flags, head, async (runtime) => ({
-            evm: await runtime.reconcile(),
+            evm: await runtime.reconcile(reconcileOptions(flags)),
             x402: await runtime.x402.reconcile(),
           })),
           true,
@@ -377,7 +434,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'approvals': {
         const [sub, id] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'list' || sub === undefined) {
             const status = flagString(flags, 'status') as
               'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | undefined;
@@ -430,7 +487,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'x402': {
         const [sub, url] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'payments') {
             print(await runtime.x402.listPayments(50), true);
             return 0;
@@ -473,7 +530,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'proofrails': {
         const [sub, id] = rest;
         if (!sub || !id) throw new Error('Usage: flare-agent proofrails receipt|wait|verify <id>');
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'verify') {
             print(await runtime.verifyEvidence(id), true);
             return 0;
@@ -496,7 +553,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         if (!sub || !xrplAccount) {
           throw new Error('Usage: flare-agent smart-account lookup|prepare <xrpl-address>');
         }
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'lookup') {
             print(await runtime.smartAccounts.lookup(xrplAccount), true);
             return 0;
@@ -512,6 +569,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             if (!executorFee || !/^\d+$/.test(executorFee)) {
               throw new Error('smart-account prepare needs --executor-fee <uba>');
             }
+            const userOpPath = flagString(flags, 'user-op');
+            if (!userOpPath) {
+              throw new Error(
+                'smart-account prepare needs --user-op <file.json>: the full PackedUserOperation (a bare hash is not accepted)',
+              );
+            }
             const status = await runtime.status();
             const action = await runtime.smartAccounts.prepareInstruction({
               xrplAccount,
@@ -521,9 +584,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               executorFeeUBA: BigInt(executorFee),
               opcode: (flagString(flags, 'opcode') ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as
                 '0xFE' | '0xFF',
-              ...(flagString(flags, 'uop-hash')
-                ? { userOperationHash: flagString(flags, 'uop-hash') as Hex }
-                : {}),
+              userOperation: parseUserOperationJson(readFileSync(userOpPath, 'utf8')),
             });
             print(await runtime.prepareXrplPayment(action), true);
             return 0;
@@ -534,7 +595,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'fassets': {
         const [sub] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'status' || sub === undefined) {
             print(
               {
@@ -574,7 +635,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'workflows': {
         const [sub, id] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'show') {
             if (!id) throw new Error('Usage: flare-agent workflows show <id>');
             const workflow = await runtime.workflows.get(id);
@@ -600,10 +661,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const networkFlag = flagString(flags, 'network') ?? 'coston2';
         if (!isFlareNetworkName(networkFlag)) throw new Error(`Unknown network ${networkFlag}`);
         const mcpNetwork = networkFlag as FlareNetworkName;
+        const mcpPolicy = resolvePolicySource(flags, 'mcp', mcpNetwork, false);
+        const mcpStore = flagString(flags, 'store') ?? '.flare-agent/runtime.db';
+        for (const warning of authorityFileWarnings([
+          ...(typeof mcpPolicy === 'string' ? [{ label: 'policy file', path: mcpPolicy }] : []),
+          { label: 'store', path: mcpStore },
+        ])) {
+          printError(`${terminalSafe(warning)}
+`);
+        }
         const runtime = await createFlareAgentRuntime({
           network: mcpNetwork,
-          policy: resolvePolicySource(flags, 'mcp', mcpNetwork, false),
-          store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
+          policy: mcpPolicy,
+          store: { kind: 'sqlite', path: mcpStore },
           // stdout is the MCP transport; logs must not touch it.
           logLevel: 'warn',
         });
@@ -622,12 +692,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       default:
-        process.stderr.write(`Unknown command: ${head}\n\n${USAGE}`);
+        printError(`Unknown command: ${terminalSafe(head)}\n\n${USAGE}`);
         return 1;
     }
   } catch (error) {
     const described = describeError(error);
-    process.stderr.write(`${safeStringify(redact(described), 2)}\n`);
+    printError(`${safeStringify(redact(described), 2) ?? 'null'}\n`);
     return 1;
   }
 }

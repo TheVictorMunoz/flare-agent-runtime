@@ -176,6 +176,18 @@ function build(readAuthorizationState?: () => Promise<boolean | undefined>) {
       maxRedirects: 0,
     },
     ...(readAuthorizationState ? { readAuthorizationState } : {}),
+    // Reconciliation decides expiry by chain time. Here the chain's latest
+    // block carries the harness clock's time.
+    ...(readAuthorizationState
+      ? {
+          readAuthorizationSnapshot: async () => {
+            const used = await readAuthorizationState();
+            return used === undefined
+              ? undefined
+              : { used, blockNumber: 1n, blockTimestamp: harness.clock.nowSeconds() };
+          },
+        }
+      : {}),
   });
   return { ...harness, client };
 }

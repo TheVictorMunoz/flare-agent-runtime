@@ -86,6 +86,10 @@ async function buildRuntime(policy = basePolicy()): Promise<FlareAgentRuntime> {
   vi.spyOn(built.fassets, 'assetManagerAddress').mockResolvedValue(ASSET_MANAGER);
   vi.spyOn(built.fassets, 'mintingTagManagerAddress').mockResolvedValue(MINTING_TAG_MANAGER);
   vi.spyOn(built.fassets, 'directMintingPaymentAddress').mockResolvedValue(CORE_VAULT);
+  vi.spyOn(built.fassets, 'coreVaultAddress').mockResolvedValue({
+    address: CORE_VAULT,
+    live: CORE_VAULT,
+  });
   vi.spyOn(built.fassets, 'assertMintingOpen').mockResolvedValue(undefined);
   vi.spyOn(built.fassets, 'getSettings').mockResolvedValue({
     assetManager: ASSET_MANAGER,
@@ -386,7 +390,12 @@ describe('Core Vault minting payments', () => {
 
   it('fails closed when the Core Vault address cannot be read', async () => {
     const action = await runtime.actionFromXrplPayment(mintTo(ALICE));
-    vi.mocked(runtime.fassets.directMintingPaymentAddress).mockRejectedValueOnce(new Error('rpc'));
+    // The live read fails; the runtime still knows the address from the pinned
+    // fallback, which is enough to recognise the vault but not to pay it.
+    vi.mocked(runtime.fassets.coreVaultAddress).mockResolvedValueOnce({
+      address: CORE_VAULT,
+      live: undefined,
+    });
     const evaluation = await runtime.evaluate(action);
     expect(evaluation.decision).toBe('DENY');
     expect(evaluation.reasons.join(' ')).toMatch(/Core Vault address could not be read/);

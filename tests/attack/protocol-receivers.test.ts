@@ -40,6 +40,7 @@ const RUNTIME_CONTEXT = {
   selfEvmAddress: ALICE,
   selfXrplAccount: AGENT_XRPL,
   directMintingPaymentAddress: CORE_VAULT,
+  directMintingOpen: true,
 };
 
 const policy = basePolicy({

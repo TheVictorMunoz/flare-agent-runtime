@@ -25,10 +25,67 @@ const MNEMONIC_PATTERN = /\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/g;
  * always an API key or a request signature.
  */
 const SECRET_QUERY_PATTERN =
-  /^(.*[-_])?(api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth|authorization|token|secret|password|passwd|pwd|credential|session|sig|signature|key)([-_].*)?$/i;
+  /^(.*[-_])?(api[-_]?key|apikey|dkey|access[-_]?key|app[-_]?key|private[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth|authorization|token|secret|password|passwd|pwd|credential|session|sig|signature|key)([-_].*)?$/i;
 
-/** Any absolute http(s) URL appearing inside free text. */
-const URL_PATTERN = /https?:\/\/[^\s"'<>()\][{}\\|^`]+/gi;
+/** Any absolute http(s) or ws(s) URL appearing inside free text. */
+const URL_PATTERN = /(?:https?|wss?):\/\/[^\s"'<>()\][{}\\|^`]+/gi;
+
+/**
+ * A `URL: <url>` line, the form viem uses to name the transport endpoint in
+ * every HTTP and RPC error. That URL is the configured RPC endpoint, whose path
+ * often is the API key (Alchemy `/v2/<key>`, Ankr `/flare/<key>`, QuickNode
+ * `/<token>/`), so only its origin is kept (D4).
+ */
+const URL_LINE_PATTERN = /(\bURL:\s*)((?:https?|wss?):\/\/[^\s"'<>]+)/gi;
+
+/**
+ * The origin of a URL: scheme, host and port. Nothing from the userinfo, path,
+ * query or fragment survives, so a key carried in any of those cannot leak.
+ * Returns `[invalid url]` for input that does not parse.
+ */
+export function urlOrigin(candidate: string): string {
+  try {
+    const url = new URL(candidate);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return '[invalid url]';
+  }
+}
+
+/**
+ * Endpoints whose full URL must never leave the process: the RPC and XRPL
+ * endpoints the runtime was configured with. Any occurrence in redacted text
+ * is replaced with the origin alone. Endpoints with nothing past the origin
+ * are not recorded, since there is nothing to hide.
+ */
+const SENSITIVE_ENDPOINTS = new Set<string>();
+
+/** Register a configured endpoint so redaction reduces it to its origin. */
+export function registerSensitiveEndpoint(endpoint: string): void {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return;
+  }
+  const origin = `${url.protocol}//${url.host}`;
+  for (const form of [endpoint, url.href, url.href.replace(/\/$/, '')]) {
+    if (form.length > `${origin}/`.length) {
+      SENSITIVE_ENDPOINTS.add(form);
+    }
+  }
+}
+
+function scrubSensitiveEndpoints(input: string): string {
+  if (SENSITIVE_ENDPOINTS.size === 0) return input;
+  let output = input;
+  // Longest first, so a registered URL is never left half-replaced by a
+  // shorter registered prefix of itself.
+  for (const endpoint of [...SENSITIVE_ENDPOINTS].sort((a, b) => b.length - a.length)) {
+    if (output.includes(endpoint)) output = output.split(endpoint).join(urlOrigin(endpoint));
+  }
+  return output;
+}
 
 /**
  * `Authorization: Bearer <token>` and friends, wherever they appear: a header
@@ -123,7 +180,8 @@ function redactUrl(candidate: string): string {
 
 /** Redact secret-shaped substrings from free text. */
 export function redactString(input: string): string {
-  return input
+  return scrubSensitiveEndpoints(input)
+    .replace(URL_LINE_PATTERN, (_match, label: string, url: string) => `${label}${urlOrigin(url)}`)
     .replace(URL_PATTERN, redactUrl)
     .replace(AUTH_SCHEME_PATTERN, (_match, scheme: string) => `${scheme} ${REDACTED}`)
     .replace(

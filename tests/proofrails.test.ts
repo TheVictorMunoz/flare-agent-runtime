@@ -400,9 +400,11 @@ describe('proofrails: evidence verification reports what it checked', () => {
       });
       const requested: string[] = [];
       const publicClient = {
+        getChainId: vi.fn(async () => 14),
         getTransactionReceipt: vi.fn(async ({ hash: txHash }: { hash: string }) => {
           requested.push(txHash);
           return {
+            status: 'success',
             logs: [
               {
                 address: ANCHOR.toLowerCase(),

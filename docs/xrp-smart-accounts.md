@@ -36,10 +36,45 @@ Read from the deployed, verified Coston2 sources (`DirectMintingFacet`,
    and the per-account `nonce`, and calls the personal account with `callData`,
    typically `executeUserOp(Call[])`.
 
-`prepareInstruction` defaults to the direct-minting address for that reason.
-Provider wallets (`getXrplProviderWallets`) carry the fixed 32-byte
-payment-reference instructions, executed by `executeInstruction`, where an
-`0xFE`/`0xFF` memo does nothing.
+`prepareInstruction` defaults to the direct-minting address for that reason,
+and refuses a destination tag on a payment to it. Provider wallets
+(`getXrplProviderWallets`) carry the fixed 32-byte payment-reference
+instructions, executed by `executeInstruction`, where an `0xFE`/`0xFF` memo does
+nothing.
+
+### Policy for memo instructions
+
+An instruction makes the personal account run arbitrary calls on Flare, paid for
+by a small XRP payment. Policy treats it accordingly:
+
+- **Off by default.** Every payment carrying an `0xFE` or `0xFF` memo is denied
+  unless the policy sets `smartAccounts.allowInstructions: true`.
+- **Full operation required.** `prepareInstruction` takes `userOperation`, the
+  full `PackedUserOperation`. A `userOperationHash` on its own is refused; when
+  both are given, the hash must match. The MCP tools
+  `smart_account_prepare_instruction` and `smart_account_execute_instruction`
+  take `userOperation` with integers as decimal strings.
+- **Every call checked.** `callData` must be a canonical `executeUserOp(Call[])`
+  batch, and `sender` must be the payer's personal account. Each call is checked
+  as a contract call from the personal account against `contracts.allow`,
+  `contracts.block` and `recipients`. Undecodable calls, FAssets calls and an
+  operation with `initCode` are refused.
+- **Owner approval, always.** An instruction that passes every check still
+  returns `REQUIRE_APPROVAL`. The approval request lists each decoded call:
+  target, function, arguments and value.
+
+```yaml
+smartAccounts:
+  allowInstructions: true
+```
+
+The calls inside an instruction are not counted against spending limits; only
+the XRP amount of the payment is. The owner's approval stands in for those
+limits.
+
+`xrpl_execute_payment` and `actionFromXrplPayment()` accept only a
+direct-minting memo for the Core Vault. Instructions go through the Smart
+Account tools.
 
 ## Smart Accounts
 
@@ -96,6 +131,9 @@ Both custom opcodes start with the same 10-byte header:
 
 ```ts
 import { encodeInstructionMemo, userOperationHash, MEMO_OPCODE } from 'flare-agent-runtime';
+
+// Encoding only. Policy still needs the full operation: pass `userOperation`
+// to prepareInstruction, not this hash.
 
 const hash = userOperationHash(operation);          // keccak256(abi.encode(op))
 const memo = encodeInstructionMemo({
@@ -154,6 +192,25 @@ The runtime decodes the memo, checks the recipient against policy, and checks
 that the destination is the Core Vault address read from the chain. The Flare
 MCP server's `fassets_prepare_minting_payment` returns an equivalent `payment`
 with current fees, which `xrpl_execute_payment` accepts.
+
+Every XRPL payment to the Core Vault is refused when:
+
+- it carries a destination tag. `DirectMintingFacet` reads the tag before the
+  memo: a tag with a registered recipient mints to that recipient, and a
+  donation tag leaves the XRP with the Core Vault;
+- it does not carry exactly one memo that is a direct-minting reference or a
+  Smart Account instruction;
+- FAssets is under an emergency pause, or whether minting is open cannot be
+  read.
+
+If the Core Vault address itself cannot be read, every XRPL payment with a
+destination tag is refused, because it cannot be ruled out as a Core Vault
+payment.
+
+A redemption's payout address is read from the raw calldata bytes as strict
+UTF-8 (a leading byte-order mark is kept, not stripped) and must be a valid
+classic XRPL address, as well as this wallet's XRPL account or an address in
+`xrpl.allowedDestinations`.
 
 ### API used, from verified facet ABIs
 
@@ -320,3 +377,5 @@ Live Coston2 and XRPL testnet reads, prepare-only, nothing signed. With
 - **Redemption is prepared but its lifecycle is not tracked**, because
   completion depends on the FAssets agent's XRPL payment.
 - **`0xFE` instructions have not been executed by a live executor.**
+- **Instruction calls are not counted against spending limits.** Each
+  instruction needs owner approval instead.

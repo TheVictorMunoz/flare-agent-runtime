@@ -27,6 +27,7 @@ import { AuditLog, type AuditEntry } from '../core/audit.js';
 import type { Clock } from '../core/clock.js';
 import {
   ApprovalRequiredError,
+  ConfigurationError,
   PolicyDeniedError,
   ReconciliationRequiredError,
   SignerUnavailableError,
@@ -37,7 +38,7 @@ import { redact } from '../core/redact.js';
 import type { ExecutionStatus, Hex, JsonObject } from '../core/types.js';
 import type { Evaluation, EvaluationContext, PolicyEngine } from '../policy/engine.js';
 import type { ApprovalManager } from '../policy/approvals.js';
-import type { SpendRecord, Store } from '../persistence/types.js';
+import type { SpendRecord, SpendStateUpdate, Store } from '../persistence/types.js';
 import type {
   EvmSigner,
   EvmTransactionRequest,
@@ -983,11 +984,64 @@ export class AgentWallet {
   ): Promise<XrplSignedTransaction> {
     this.assertGrantSignable(grant);
     this.assertXrplRequestMatchesGrant(grant, request);
-    this.consumeGrantForSigning(grant);
     if (!this.#xrplSigner) {
       throw new SignerUnavailableError('No XRPL signer is configured');
     }
-    return this.#xrplSigner.signTransaction(request);
+    // The grant's action names the XRPL network, and the XRPL client refuses
+    // to submit to any other, so it is the network this signature is for.
+    const network = grant.action.type === 'xrpl_payment' ? grant.action.xrplNetwork : undefined;
+    this.assertXrplSignerAllowedOn(this.#xrplSigner, network);
+    this.consumeGrantForSigning(grant);
+    return this.#xrplSigner.signTransaction({ ...request, ...(network ? { network } : {}) });
+  }
+
+  /**
+   * A development XRPL signer holds a seed in process memory and must not sign
+   * for XRPL mainnet unless the owner said so (D3). The EVM development signer
+   * has always refused Flare mainnet; this is the XRPL counterpart, and it does
+   * not depend on the signer implementing the check itself.
+   */
+  private assertXrplSignerAllowedOn(signer: XrplSigner, network: string | undefined): void {
+    if (!signer.developmentOnly) return;
+    if (network !== undefined && network !== 'mainnet') return;
+    if (signer.allowsMainnet === true) return;
+    throw new ConfigurationError(
+      `The development XRPL signer is blocked on XRPL ${network ?? 'an unstated network'}. Set FLARE_AGENT_ALLOW_MAINNET=true (or allowMainnet) to use it against real funds, or configure a production signer.`,
+      { network: network ?? null, signer: signer.kind },
+    );
+  }
+
+  /**
+   * Apply one guarded update to every reservation of a grant, refusing with
+   * `ReconciliationRequiredError` when one of them is no longer in a state the
+   * step expects. Records already updated stay updated; the caller aborts and
+   * closes the grant out, which releases or settles them consistently.
+   */
+  private async advanceReservations(
+    grant: AuthorizationGrant,
+    state: 'reserved' | 'submitted',
+    patch: SpendStateUpdate,
+    step: string,
+    tolerate: (record: SpendRecord | undefined) => boolean = () => false,
+  ): Promise<void> {
+    for (const id of [grant.spendId, grant.nativeSpendId]) {
+      if (!id) continue;
+      if (await this.store.updateSpendState(id, state, patch)) continue;
+      const record = await this.store.getSpend(id);
+      if (tolerate(record)) continue;
+      throw new ReconciliationRequiredError(
+        step === 'signing'
+          ? `Spend reservation ${id} is ${record?.state ?? 'missing'}, not open, so signing was refused and nothing was signed. It was closed elsewhere, most likely by reconcile() in another process. Authorize the action again if it is still wanted.`
+          : `Spend reservation ${id} is ${record?.state ?? 'missing'}, not open, so recording ${step} was refused. It was closed elsewhere, most likely by reconcile() in another process. A transaction signed or broadcast before this point may still land: run reconcile before authorizing the action again.`,
+        {
+          spendId: id,
+          state: record?.state ?? null,
+          step,
+          actionId: grant.actionId,
+          idempotencyKey: grant.idempotencyKey,
+        },
+      );
+    }
   }
 
   /**
@@ -995,16 +1049,18 @@ export class AgentWallet {
    *
    * `runtime.reconcile()` releases an EVM reservation only when it carries
    * neither this mark nor a signed transaction, because only then is it
-   * certain that no signature exists anywhere (T5).
+   * certain that no signature exists anywhere (T5). The mark is written only
+   * while the record is still `reserved`; if reconcile released it in the
+   * meantime this throws and the caller must not sign (D1).
    */
   async markSigning(grant: AuthorizationGrant): Promise<void> {
     this.assertGrantKnown(grant);
-    for (const id of [grant.spendId, grant.nativeSpendId]) {
-      if (!id) continue;
-      await this.store.updateSpendState(id, 'reserved', {
-        meta: { signingStartedAt: this.clock.nowIso() },
-      });
-    }
+    await this.advanceReservations(
+      grant,
+      'reserved',
+      { meta: { signingStartedAt: this.clock.nowIso() }, expect: { states: ['reserved'] } },
+      'signing',
+    );
   }
 
   /**
@@ -1013,36 +1069,54 @@ export class AgentWallet {
    * Without this, a crash between signing and hearing back from the node left
    * a reservation with no hash, which no restart could ever resolve (T5). The
    * raw bytes let reconciliation rebroadcast the same signature instead of
-   * ever signing a second time.
+   * ever signing a second time. Throws, so the caller does not broadcast, when
+   * the reservation is no longer open.
    */
   async markSigned(
     grant: AuthorizationGrant,
     signed: { hash: string; raw: string; nonce: number; from: string; chainId: number },
   ): Promise<void> {
     this.assertGrantKnown(grant);
-    for (const id of [grant.spendId, grant.nativeSpendId]) {
-      if (!id) continue;
-      await this.store.updateSpendState(id, 'reserved', {
+    await this.advanceReservations(
+      grant,
+      'reserved',
+      {
         txHash: signed.hash,
         meta: { signedTransaction: { ...signed } },
-      });
-    }
+        expect: { states: ['reserved'] },
+      },
+      'broadcast',
+    );
   }
 
-  /** Mark the reservation as submitted once a transaction is broadcast. */
+  /**
+   * Mark the reservation as submitted.
+   *
+   * XRPL calls this before the network call, so a refusal there stops the
+   * payment from being sent. EVM calls it after broadcast; a record that
+   * reconciliation has meanwhile confirmed from the chain under the same hash
+   * is accepted as it is. Anything else that is no longer open throws (D1).
+   */
   async markSubmitted(
     grant: AuthorizationGrant,
     transactionHash?: string,
     meta?: JsonObject,
   ): Promise<void> {
     this.assertGrantKnown(grant);
-    for (const id of [grant.spendId, grant.nativeSpendId]) {
-      if (!id) continue;
-      await this.store.updateSpendState(id, 'submitted', {
+    await this.advanceReservations(
+      grant,
+      'submitted',
+      {
         ...(transactionHash ? { txHash: transactionHash } : {}),
         ...(meta ? { meta } : {}),
-      });
-    }
+        expect: { states: ['reserved', 'submitted'] },
+      },
+      'submission',
+      (record) =>
+        record?.state === 'confirmed' &&
+        transactionHash !== undefined &&
+        record.txHash === transactionHash,
+    );
   }
 
   /**
@@ -1062,9 +1136,19 @@ export class AgentWallet {
     // action, so they move together.
     for (const id of [grant.spendId, grant.nativeSpendId]) {
       if (!id) continue;
-      await this.store.updateSpendState(id, spendState, {
+      const applied = await this.store.updateSpendState(id, spendState, {
         ...(outcome.transactionHash ? { txHash: outcome.transactionHash } : {}),
       });
+      if (!applied) {
+        // The record is final already, for example confirmed from the chain by
+        // reconcile. Its state stands; the audit below still records what this
+        // execution saw.
+        this.logger.warn('settle left a spend record unchanged because it is already final', {
+          spendId: id,
+          requested: spendState,
+          actionId: grant.actionId,
+        });
+      }
     }
 
     const signerAddress = await this.evmAddress().catch(() => undefined);

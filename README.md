@@ -42,7 +42,7 @@ Version 0.1. Not audited by a third party.
 
 | | |
 |---|---|
-| Automated tests | **761** tests, of which **213** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
+| Automated tests | **900** tests, of which **346** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
 | Flare mainnet | Native transfer, `WNat.deposit()` and ERC-20 transfer signed and confirmed. Owner approval used once and refused after a restart. x402 payment in USD₮0 through the ProofRails facilitator, with the receipt anchored and the evidence bundle verified; duplicate request refused |
 | XRPL mainnet | Payment signed and confirmed on ledger. Over-limit amount, unlisted destination and reused idempotency key refused; cumulative limit enforced against real spend |
 | Coston2 | The same EVM paths as mainnet, plus transactions built by the live Flare MCP server: wrap, unwrap, FDC attestation request, and a Core Vault FXRP mint |
@@ -61,8 +61,8 @@ What each live test covers, and what has not been tested, is listed in
 | EVM signing | Native, ERC-20, ERC-4626 and allowlisted contract calls | |
 | XRPL payments | Signed or prepare-only | |
 | x402 (EIP-3009) | Client compatible with `@x402/fetch` / `@x402/evm` v2 | Induced settlement failures tested against local servers only |
-| FAssets | Core Vault minting, legacy collateral reservation, redemption preparation | Redemption not executed live |
-| Smart Accounts | `0xFF` and `0xFE` memo instructions | `0xFE` requires an executor; not tested live |
+| FAssets | Core Vault minting, legacy collateral reservation, redemption preparation. A Core Vault payment needs exactly one direct-minting or instruction memo, no destination tag, and minting known to be open | Redemption not executed live |
+| Smart Accounts | `0xFF` and `0xFE` memo instructions, off by default (`smartAccounts.allowInstructions`). Built from the full user operation; every call checked against policy and approved by the owner | `0xFE` requires an executor; not tested live. Instruction calls do not count against spending limits |
 | FDC | Signs attestation requests built by the Flare MCP server | No proof generation of its own |
 | ProofRails | Receipt polling and evidence verification for x402 payments | `record-tip` for payments made outside x402 |
 | Flare Confidential Compute | Not supported. See [`docs/fcc.md`](docs/fcc.md) | |
@@ -200,9 +200,10 @@ pipeline in detail.
 
 ## Configure policy
 
-`agent-policy.yaml` is the owner's policy. It is loaded once at startup. The CLI
-and MCP server read it from the working directory; use `--policy <path>` or
-`FLARE_AGENT_POLICY` to load it from elsewhere.
+`agent-policy.yaml` is the owner's policy. It is loaded once at startup. The CLI,
+including `flare-agent mcp`, reads it from the working directory unless
+`--policy <path>` is given. The `flare-agent-mcp` entry point reads
+`FLARE_AGENT_POLICY`.
 
 ```yaml
 agent:
@@ -277,8 +278,9 @@ export FLARE_AGENT_XRPL_SEED=s…           # optional
 
 In PowerShell: `$env:FLARE_AGENT_EVM_PRIVATE_KEY = '0x…'`.
 
-The development signers refuse Flare and Songbird mainnet unless
-`FLARE_AGENT_ALLOW_MAINNET=true` is also set.
+The development signers refuse Flare, Songbird and XRPL mainnet unless
+`FLARE_AGENT_ALLOW_MAINNET=true` is also set. The XRPL development signer treats
+a request with no stated network as mainnet.
 
 For production, implement `EvmSigner` or `XrplSigner`. Neither interface has a
 method that returns key material. A Turnkey adapter is included and requires two
@@ -320,6 +322,17 @@ Add the server to `.mcp.json` in the project where the package is installed
 In a clone, run `npm run build` and use `./bin/flare-agent-mcp.mjs`. The config
 uses `node` rather than `npx` because `npx` in an MCP config requires a
 `cmd /c` wrapper on Windows.
+
+### Keep authority files outside the agent's workspace
+
+The policy file sets the agent's limits, and the store holds approvals and the
+spend ledger. An agent that can write files in its project can edit either and
+widen its own grant. Put both in a directory the agent cannot write, and point
+the server at them: `flare-agent mcp --policy <path> --store <path>`, or
+`FLARE_AGENT_POLICY` and `FLARE_AGENT_STORE` for `flare-agent-mcp.mjs`.
+`flare-agent mcp` prints a warning on stderr when either file is inside its
+working directory. The relative paths in the examples above are for local
+testing.
 
 The server exposes 29 tools: wallet status and balances, prepare, simulate,
 evaluate and execute, signing of transactions built by the Flare MCP server,
@@ -384,9 +397,12 @@ The runtime does not rely on the builder's description of a transaction. It:
   address checked, and any other call is decoded against Flare's protocol ABIs
   and must be listed in `contracts.allow`;
 - requires any recipient encoded in calldata or a minting memo (a reward
-  claim's `_recipient`, `depositTo`, the FXRP recipient of a mint) to be this
-  wallet or an address in `recipients.allow`, and requires a minting payment to
-  go to the Core Vault address read from the chain;
+  claim's `_recipient`, `depositTo`, the FXRP recipient of a mint, an ERC-4626
+  receiver) to be this wallet or an address in `recipients.allow`, and requires
+  a minting payment to go to the Core Vault address read from the chain;
+- refuses a payment to the Core Vault that carries a destination tag, that does
+  not carry exactly one direct-minting or instruction memo, or that is made
+  while minting is paused or its state cannot be read;
 - simulates as this wallet, reserves limits, and signs only if the decision is
   ALLOW.
 
@@ -489,17 +505,21 @@ console.log(result.data, result.payment, result.evidence);
 
 Before signing, `fetch` checks the network, chain ID, token address, amount,
 recipient, facilitator, validity window, endpoint host and the configured
-maximum.
+maximum. The endpoint is the URL that returned the 402, after any redirects. The
+paid request goes to that URL and does not follow redirects. Response bodies are
+capped by `http.maxResponseBytes` (default 4 MiB).
 
 The x402 client is implemented in this package and produces the same wire format
 as `@x402/fetch` / `@x402/evm` v2 (checked against 2.19.0 and 2.21.0). It does
 not pass a signer to a third-party fetch wrapper, so every payment is evaluated
 by policy first.
 
-If the outcome of a payment is unclear (a 409 `nonce_already_used`, a lost
-response or a 5xx after signing), `fetch` raises
-`X402ReconciliationRequiredError` with `recommendedNextAction: 'reconcile'`. The
-authorization and its nonce are already stored:
+If the outcome of a payment is unclear (any non-2xx answer after signing,
+including a 409 `nonce_already_used` and a 3xx, a lost response, an unreadable
+`PAYMENT-RESPONSE` header, or a paid response over `http.maxResponseBytes`),
+`fetch` marks the payment `unknown` and raises `X402ReconciliationRequiredError`
+with `recommendedNextAction: 'reconcile'`. The authorization and its nonce are
+already stored:
 
 ```bash
 npx flare-agent x402 payments
@@ -535,7 +555,9 @@ failed           stop and escalate
 
 ```ts
 const receipt = await runtime.proofrails.waitForReceipt(receiptId);
-const verification = await runtime.verifyEvidence(receiptId);
+const verification = await runtime.verifyEvidence(receiptId, {
+  expectedTransactionHash: '0x…', // optional: the settlement transaction this receipt must record
+});
 ```
 
 `waitForReceipt` polls with bounded exponential backoff. A timeout returns
@@ -544,13 +566,18 @@ const verification = await runtime.verifyEvidence(receiptId);
 `verifyEvidence` returns each check as `pass`, `fail` or `skipped`, and a
 `scope` statement:
 
-> A passing result establishes that the served `evidence.zip` hashes to the value
-> the receipt reports, that the manifest inventory matches the archive bytes, that
-> the bundled key signed the manifest, and that the same hash was committed by an
-> `EvidenceAnchored` event on Flare. It does not establish that any statement
-> inside the bundle is true, who controls the signing key, that the payer was
-> authorised, or that the record satisfies any accounting, tax or regulatory
-> requirement.
+> A passing result establishes that the served evidence.zip hashes to the value
+> the receipt reports, that every archive file is listed in the manifest with a
+> matching SHA-256 and size, that the bundled key signed the manifest, and that
+> the same hash was committed by an EvidenceAnchored event from the pinned
+> EvidenceAnchor contract 0x235f83a74fc9D759D648eC533d2c06712F3Ca5EA on Flare
+> mainnet. It does not establish that any statement inside the bundle is true,
+> who controls the signing key, that the payer was authorised, which payment the
+> receipt records, or that the record satisfies any accounting, tax or
+> regulatory requirement.
+
+With `expectedTransactionHash`, the statement also covers the payment and drops
+"which payment the receipt records". An unsigned bundle is not `verified`.
 
 See [`docs/proofrails.md`](docs/proofrails.md).
 
@@ -567,7 +594,7 @@ const instruction = await runtime.smartAccounts.prepareInstruction({
   opcode: '0xFE',           // hash-committed; 0xFF carries the operation inline
   walletId: 0,              // originating smart-account wallet, 0 to 255
   executorFeeUBA: 0n,       // executor fee, in drops for FXRP
-  userOperationHash: '0x…',
+  userOperation,            // the full PackedUserOperation; a bare hash is refused
 });
 
 const prepared = await runtime.prepareXrplPayment(instruction);
@@ -576,6 +603,12 @@ const prepared = await runtime.prepareXrplPayment(instruction);
 ```
 
 With an XRPL signer configured, the same call path signs and submits.
+
+Smart Account instructions are denied unless the policy sets
+`smartAccounts.allowInstructions: true`. The operation's `callData` must be an
+`executeUserOp(Call[])` batch. Each call is checked against `contracts` and
+`recipients`, and every instruction needs the owner's approval, with the decoded
+calls listed in the approval request.
 
 FAssets minting through the Core Vault is one XRP payment whose memo names the
 Flare recipient:
@@ -611,7 +644,9 @@ failed. After a crash or a lost response:
   settled;
 - `npx flare-agent reconcile` settles open EVM, XRPL and x402 records from the
   chain. An XRPL payment is released only when the ledger shows it absent up to
-  its `LastLedgerSequence`.
+  its `LastLedgerSequence`. A reservation that never reached the signer is kept
+  as `in_progress` for 10 minutes (`inFlightLeaseMs`), because another process
+  may still be signing it.
 
 A failure before signing releases the reservation immediately.
 
@@ -634,7 +669,8 @@ resolves the step.
 | Unknown calldata is denied | Undecodable calldata is denied unless explicitly allowed |
 | Unpriced actions are denied | A USD limit with no resolvable price denies |
 | No duplicate payments | Authorizations stored before sending; unclear outcomes require reconciliation |
-| Secrets are not exposed | No API returns key material; logs and audit records are redacted |
+| Secrets are not exposed | No API returns key material; logs and audit records are redacted; RPC URLs are reported as their origin |
+| Owner output is escaped | The CLI escapes control and bidi characters; MCP text inputs refuse them |
 | External content is data | Tool and API responses cannot change policy |
 
 The policy is enforced in the same process as the agent's tools. It does not
@@ -648,7 +684,8 @@ Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
 ### Mainnet
 
 - The default network is Coston2.
-- Development signers refuse mainnet unless `FLARE_AGENT_ALLOW_MAINNET=true`.
+- Development signers refuse Flare, Songbird and XRPL mainnet unless
+  `FLARE_AGENT_ALLOW_MAINNET=true`.
 - The hosted ProofRails x402 endpoints are on Flare mainnet (chain 14) and
   settle in USD₮0. A successful paid request cannot be reversed.
 - The runtime never funds a wallet.
@@ -700,6 +737,18 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
   Its configuration and error handling are covered by unit tests.
 - **`0xFE` Smart Account instructions** require an executor to deliver the
   operation bytes and have not been tested live.
+- **Calls inside a Smart Account instruction are not counted against spending
+  limits.** Only the XRP amount of the payment is. Each instruction needs the
+  owner's approval instead.
+- **ERC-4626 share amounts are unpriced.** `mint` and `redeem` are denied under a
+  USD limit; use `perAsset` unit limits or approval.
+- **ProofRails payment binding is opt-in.** A receipt is checked against a
+  payment only when `expectedTransactionHash` is passed (library option, or the
+  same argument on the MCP `proofrails_verify` tool). The key that signs an
+  evidence bundle is not pinned.
+- **MCP text inputs refuse control and invisible formatting characters**,
+  including emoji variation selectors (U+FE00 to U+FE0F), because they can hide
+  text from the owner's terminal. Use plain text in references and task ids.
 - **No FDC proof generation.** Attestation requests and proofs come from the
   Flare MCP server or the caller.
 - **`node:sqlite` is marked experimental in Node.** If it cannot be loaded, the

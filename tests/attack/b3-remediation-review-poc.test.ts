@@ -149,7 +149,7 @@ describe('B3 remediation review PoCs', () => {
         },
       }),
     );
-    const memoData = `FE00${'00'.repeat(8)}${'11'.repeat(32)}`;
+    const memoData = `AB00${'00'.repeat(8)}${'11'.repeat(32)}`;
     const grant = await wallet.authorize({
       type: 'xrpl_payment',
       domain: 'xrpl',

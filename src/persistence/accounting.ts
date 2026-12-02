@@ -7,7 +7,14 @@
  * comparison.
  */
 
-import { CONSUMING_STATES, type SpendLimitWindow, type SpendRecord } from './types.js';
+import type { SpendState } from '../core/types.js';
+import {
+  CONSUMING_STATES,
+  TERMINAL_SPEND_STATES,
+  type SpendLimitWindow,
+  type SpendRecord,
+  type SpendUpdateGuard,
+} from './types.js';
 
 export const USD_SCALE = 1_000_000n;
 
@@ -36,6 +43,39 @@ export function microsToUsd(micros: bigint): string {
 
 export function isConsuming(record: SpendRecord): boolean {
   return CONSUMING_STATES.includes(record.state);
+}
+
+/**
+ * Why a spend update must not be applied, or undefined when it may.
+ *
+ * Shared by every store so the transition rules documented on
+ * `Store.updateSpendState` hold identically everywhere. Stores call it inside
+ * the same lock or transaction as the write.
+ */
+export function spendTransitionRefusal(
+  current: Pick<SpendRecord, 'state' | 'txHash' | 'meta'>,
+  next: SpendState,
+  guard: SpendUpdateGuard = {},
+): string | undefined {
+  if (guard.states && !guard.states.includes(current.state)) {
+    return `record is ${current.state}, expected ${guard.states.join(' or ')}`;
+  }
+  for (const key of guard.metaAbsent ?? []) {
+    const value = current.meta[key];
+    if (value !== undefined && value !== null) return `record already carries ${key}`;
+  }
+  if (guard.noTxHash && current.txHash) return 'record already carries a transaction hash';
+
+  if (next === current.state) return undefined;
+  if (TERMINAL_SPEND_STATES.includes(current.state)) {
+    if (next === 'confirmed' && current.state !== 'confirmed') return undefined;
+    return `record is ${current.state}, which is final`;
+  }
+  if (next === 'proposed') return `record cannot return to proposed`;
+  if (current.state === 'submitted' && next === 'reserved') {
+    return 'a submitted record cannot return to reserved';
+  }
+  return undefined;
 }
 
 /** Records inside the window, in a consuming state, optionally asset-scoped. */
