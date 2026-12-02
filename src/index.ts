@@ -132,7 +132,12 @@ export { normalizeChallenge, selectPaymentOption, validateRequirements } from '.
 export * from './x402/types.js';
 
 export { ProofRailsClient, PROOFRAILS_DEFAULT_BASE_URL } from './proofrails/client.js';
-export { EvidenceVerifier, EVIDENCE_ANCHOR_ABI } from './proofrails/verify.js';
+export {
+  EvidenceVerifier,
+  EVIDENCE_ANCHOR_ABI,
+  EVIDENCE_ANCHOR_ADDRESS,
+  EVIDENCE_ANCHOR_CHAIN_ID,
+} from './proofrails/verify.js';
 export { readZip, listZipEntries } from './proofrails/zip.js';
 export * from './proofrails/types.js';
 
@@ -143,13 +148,20 @@ export {
   SmartAccounts,
   MEMO_OPCODE,
   MASTER_ACCOUNT_CONTROLLER_ABI,
+  PERSONAL_ACCOUNT_ABI,
+  decodePackedUserOperation,
+  decodeUserOperationCalls,
   encodeInstructionMemo,
   encodePackedUserOperation,
   userOperationHash,
 } from './smart-accounts/index.js';
 export type { SmartAccountState, PackedUserOperation, MemoOpcode } from './smart-accounts/index.js';
+export {
+  parseUserOperationJson,
+  userOperationInputSchema,
+} from './smart-accounts/user-operation-input.js';
 
-export { FAssets, ASSET_MANAGER_ABI } from './fassets/index.js';
+export { FAssets, ASSET_MANAGER_ABI, KNOWN_CORE_VAULT_ADDRESSES } from './fassets/index.js';
 export type {
   FAssetSettings,
   AvailableAgent,

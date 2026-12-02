@@ -300,7 +300,7 @@ from the same origin as the API URL and does not follow redirects.
 
 Remaining limits: the key that signs the bundle is carried in the bundle and is
 not pinned, and a receipt is bound to a payment only when the caller passes
-`expectedTransactionHash`.
+`expectedTransactionHash` (library option or MCP `proofrails_verify` argument).
 
 ## Token names in x402 challenges
 

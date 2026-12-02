@@ -30,6 +30,10 @@ import { redact } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
 import type { FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
+import {
+  toPackedUserOperation,
+  userOperationInputSchema,
+} from '../smart-accounts/user-operation-input.js';
 import { VERSION } from '../version.js';
 import { isTerminalSafe } from '../cli/terminal.js';
 
@@ -89,42 +93,6 @@ const addressSchema = z
 const amountSchema = z
   .string()
   .regex(/^(0|[1-9]\d*)$/, 'base units as an integer string with no leading zeros');
-const hexBytesSchema = z.string().regex(/^0x([0-9a-fA-F]{2})*$/, 'must be whole-byte 0x hex');
-const bytes32Schema = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'must be 32 bytes of 0x hex');
-
-/**
- * The full PackedUserOperation. A bare hash is not accepted: policy must
- * decode the operation's executeUserOp calls to check them (C2).
- */
-const userOperationSchema = z
-  .object({
-    sender: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-    nonce: amountSchema,
-    initCode: hexBytesSchema,
-    callData: hexBytesSchema.describe('ABI-encoded PersonalAccount executeUserOp(Call[]) call'),
-    accountGasLimits: bytes32Schema,
-    preVerificationGas: amountSchema,
-    gasFees: bytes32Schema,
-    paymasterAndData: hexBytesSchema,
-    signature: hexBytesSchema,
-  })
-  .strict()
-  .describe('The full PackedUserOperation; integers as decimal strings');
-
-function toUserOperation(input: z.infer<typeof userOperationSchema>) {
-  return {
-    sender: input.sender as Address,
-    nonce: BigInt(input.nonce),
-    initCode: input.initCode as Hex,
-    callData: input.callData as Hex,
-    accountGasLimits: input.accountGasLimits as Hex,
-    preVerificationGas: BigInt(input.preVerificationGas),
-    gasFees: input.gasFees as Hex,
-    paymasterAndData: input.paymasterAndData as Hex,
-    signature: input.signature as Hex,
-  };
-}
-
 /**
  * Free text from the agent. Control characters (C0, DEL, C1) and invisible
  * formatting characters (bidi overrides and isolates, zero-width characters)
@@ -591,9 +559,24 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: 'Verify ProofRails evidence',
       description:
         'Download the evidence bundle, recompute its hash, check the manifest inventory and signature, and compare against the on-chain EvidenceAnchored commitment. Returns every check performed and an explicit statement of what a pass does and does not establish.',
-      inputSchema: { receiptId: safeTextSchema.min(4) },
+      inputSchema: {
+        receiptId: safeTextSchema.min(4),
+        expectedTransactionHash: z
+          .string()
+          .regex(/^(0x)?[0-9a-fA-F]{64}$/)
+          .optional()
+          .describe(
+            'The settlement transaction of the payment this receipt should record. When given, the signed bundle must record it (check receipt_matches_payment).',
+          ),
+      },
     },
-    async ({ receiptId }) => guard(() => runtime.verifyEvidence(receiptId)),
+    async ({ receiptId, expectedTransactionHash }) =>
+      guard(() =>
+        runtime.verifyEvidence(
+          receiptId,
+          expectedTransactionHash ? { expectedTransactionHash } : {},
+        ),
+      ),
   );
 
   // -------------------------------------------------------- smart accounts ---
@@ -621,7 +604,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
-        userOperation: userOperationSchema,
+        userOperation: userOperationInputSchema,
         destination: safeTextSchema.optional(),
         taskId: safeTextSchema.optional(),
       },
@@ -644,7 +627,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           walletId,
           executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
-          userOperation: toUserOperation(userOperation),
+          userOperation: toPackedUserOperation(userOperation),
           ...(destination ? { destination } : {}),
           ...(taskId ? { taskId } : {}),
         });
@@ -664,7 +647,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
-        userOperation: userOperationSchema,
+        userOperation: userOperationInputSchema,
         destination: safeTextSchema.optional(),
         idempotencyKey: safeTextSchema.optional(),
         approvalId: safeTextSchema.optional(),
@@ -689,7 +672,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           walletId,
           executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
-          userOperation: toUserOperation(userOperation),
+          userOperation: toPackedUserOperation(userOperation),
           ...(destination ? { destination } : {}),
         });
         return runtime.execute(action, {

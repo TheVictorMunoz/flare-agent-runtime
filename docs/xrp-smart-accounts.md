@@ -379,6 +379,3 @@ Live Coston2 and XRPL testnet reads, prepare-only, nothing signed. With
 - **`0xFE` instructions have not been executed by a live executor.**
 - **Instruction calls are not counted against spending limits.** Each
   instruction needs owner approval instead.
-- **`flare-agent smart-account prepare` cannot build an instruction**, because
-  it has no way to pass the user operation. Use `prepareInstruction` or the MCP
-  tools.

@@ -56,8 +56,9 @@ Resolve them by checking a block explorer or a second RPC node.
 `in_progress` means the reservation never reached the signer (EVM) or submission
 (XRPL) but is younger than the in-flight lease, so an execution in another
 process may still be waiting on a nonce or fee RPC. Run `reconcile` again after
-the lease. From code, `runtime.reconcile({ inFlightLeaseMs })` changes the
-lease; lower it only when no execution can be running against the same store.
+the lease. `flare-agent reconcile --in-flight-lease-minutes <n>` (or
+`runtime.reconcile({ inFlightLeaseMs })` from code) changes the lease; lower it
+only when no execution can be running against the same store.
 An execution that reaches the signer after its reservation was released stops
 with `RECONCILIATION_REQUIRED` and signs nothing.
 

@@ -740,15 +740,15 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 - **Calls inside a Smart Account instruction are not counted against spending
   limits.** Only the XRP amount of the payment is. Each instruction needs the
   owner's approval instead.
-- **`flare-agent smart-account prepare` cannot build an instruction.** It has no
-  way to pass a user operation, which `prepareInstruction` requires. Use the
-  library or the MCP tools.
 - **ERC-4626 share amounts are unpriced.** `mint` and `redeem` are denied under a
   USD limit; use `perAsset` unit limits or approval.
 - **ProofRails payment binding is opt-in.** A receipt is checked against a
-  payment only when `expectedTransactionHash` is passed, which
-  `proofrails_verify` over MCP does not do. The key that signs an evidence bundle
-  is not pinned.
+  payment only when `expectedTransactionHash` is passed (library option, or the
+  same argument on the MCP `proofrails_verify` tool). The key that signs an
+  evidence bundle is not pinned.
+- **MCP text inputs refuse control and invisible formatting characters**,
+  including emoji variation selectors (U+FE00 to U+FE0F), because they can hide
+  text from the owner's terminal. Use plain text in references and task ids.
 - **No FDC proof generation.** Attestation requests and proofs come from the
   Flare MCP server or the caller.
 - **`node:sqlite` is marked experimental in Node.** If it cannot be loaded, the

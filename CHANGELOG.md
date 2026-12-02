@@ -133,6 +133,14 @@ Rules that apply regardless of `recipients.default`:
   only. Configured RPC and XRPL endpoints are reduced to their origin in
   redacted output, and query parameters such as `dkey` and `apikey` are
   redacted.
+- When the live Core Vault address cannot be read, the runtime falls back to
+  the last address read in the process, then to the address pinned for the
+  network (`KNOWN_CORE_VAULT_ADDRESSES`), and refuses any tagged XRPL payment,
+  any payment to that address and any direct-minting memo until the live read
+  succeeds.
+- `runtime.callTool` evaluates and authorizes an owner-registered tool's action
+  with the same preparation and chain context as `evaluate()` and `execute()`.
+- The ProofRails anchor RPC URL is registered for redaction like the main RPC.
 - CI pins third-party GitHub Actions to commit SHAs and checks out with
   `persist-credentials: false`.
 - `ws` is overridden to 8.23.1 in this repository's lockfile to fix
@@ -156,13 +164,26 @@ Rules that apply regardless of `recipients.default`:
   `userOperationHash`. `SmartAccounts.prepareInstruction` no longer takes
   `targets` and refuses a `userOperationHash` without `userOperation`.
 - Base-unit amounts must be canonical integers with no leading zeros.
+- `flare-agent smart-account prepare` takes `--user-op <file.json>` (the full
+  `PackedUserOperation` as JSON, integers as decimal strings) in place of
+  `--uop-hash`.
+- `flare-agent reconcile` accepts `--in-flight-lease-minutes <n>`.
+- The MCP `proofrails_verify` tool accepts `expectedTransactionHash`.
+- CLI commands that build a runtime report their errors through the same
+  redacted error output as the others; some previously escaped it.
+- `EVIDENCE_ANCHOR_ADDRESS`, `EVIDENCE_ANCHOR_CHAIN_ID`, `PERSONAL_ACCOUNT_ABI`,
+  `decodePackedUserOperation`, `decodeUserOperationCalls`,
+  `parseUserOperationJson` and `userOperationInputSchema` are exported from the
+  package root.
 
 ### Security review
 
-A five-part internal review in December 2026 found 16 issues, which are fixed in
-this release. Each fix has a regression test in
-`tests/attack/*-audit-2026-12.test.ts`. The review was done by the project, not
-by an independent firm.
+A five-part internal review in December 2026 found 16 defects (4 high, 7
+medium, 5 low) and a set of hardening items. A second independent review of the
+fixes found three more fail-open paths around the FAssets Core Vault and
+owner-registered tools. All are fixed in this release, each with a regression
+test in `tests/attack/*-audit-2026-12.test.ts`. The reviews were done by the
+project, not by an independent firm.
 
 ### Notes
 

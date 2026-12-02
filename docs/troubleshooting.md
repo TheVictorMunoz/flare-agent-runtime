@@ -63,9 +63,10 @@ approval.
 **`a bare hash is refused, supply the full userOperation`** or
 **`A bare userOperationHash is refused`**
 
-Pass `userOperation`, the full `PackedUserOperation`, to `prepareInstruction`
-or to the MCP Smart Account tools. Policy decodes its calls; a hash alone does
-not show them. `flare-agent smart-account prepare` cannot pass one.
+Pass `userOperation`, the full `PackedUserOperation`, to `prepareInstruction`,
+to the MCP Smart Account tools, or as a JSON file to
+`flare-agent smart-account prepare --user-op <file.json>`. Policy decodes its
+calls; a hash alone does not show them.
 
 **`payment to the Core Vault ... carries destination tag`** or **`A payment to the Core Vault must not carry a destination tag`**
 
@@ -75,7 +76,9 @@ to the tag's registered recipient.
 **`the FAssets Core Vault address could not be read, so this tagged payment cannot be ruled out`**
 
 The Flare RPC failed while a tagged XRPL payment was evaluated. Retry when the
-RPC is reachable.
+RPC is reachable. While the live read fails, payments to the known Core Vault
+address (the last one read, or the one pinned for the network) are also
+refused, and so is any payment that carries a direct-minting memo.
 
 **`a payment to the Core Vault must carry exactly one memo`**
 

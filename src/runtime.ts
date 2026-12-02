@@ -795,7 +795,9 @@ export class FlareAgentRuntime {
     }
     const memo = plan.memoData ? plan.memoData.replace(/^0x/i, '').toUpperCase() : undefined;
     const directMinting = memo ? decodeDirectMintingMemo(memo) : undefined;
-    const coreVault = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
+    const coreVault = (
+      await this.fassets.coreVaultAddress().catch(() => ({ address: undefined, live: undefined }))
+    ).address;
     const toCoreVault = coreVault !== undefined && plan.destination === coreVault;
     if (toCoreVault && plan.destinationTag !== undefined) {
       // DirectMintingFacet reads the tag before the memo: a tag with a
@@ -933,13 +935,14 @@ export class FlareAgentRuntime {
     const needsXrpl = action.type === 'fasset_redeem';
     // Every XRPL payment: a tag-only payment to the Core Vault mints FXRP too (C1).
     const needsCoreVault = action.type === 'xrpl_payment';
-    const [selfEvmAddress, selfXrplAccount, directMintingPaymentAddress] = await Promise.all([
+    const [selfEvmAddress, selfXrplAccount, coreVault] = await Promise.all([
       needsEvm ? this.wallet.evmAddress().catch(() => undefined) : undefined,
       needsXrpl ? this.wallet.xrplAddress().catch(() => undefined) : undefined,
       needsCoreVault
-        ? this.fassets.directMintingPaymentAddress().catch(() => undefined)
+        ? this.fassets.coreVaultAddress().catch(() => ({ address: undefined, live: undefined }))
         : undefined,
     ]);
+    const directMintingPaymentAddress = coreVault?.address;
     let directMintingOpen: boolean | undefined;
     let smartAccountPersonalAccount: string | undefined;
     if (action.type === 'xrpl_payment') {
@@ -969,7 +972,7 @@ export class FlareAgentRuntime {
       directMintingPaymentAddress,
       directMintingOpen,
       smartAccountPersonalAccount,
-      coreVaultUnknown: needsCoreVault && !directMintingPaymentAddress,
+      coreVaultUnknown: needsCoreVault && !coreVault?.live,
     };
   }
 
@@ -1032,15 +1035,23 @@ export class FlareAgentRuntime {
       );
     }
 
-    const action = await toAction(input as never, context);
+    // Through the same preparation and chain context as evaluate()/execute():
+    // without it the receiver and Core Vault rules have nothing to compare
+    // against and are skipped.
+    const action = await this.prepareForPolicy(await toAction(input as never, context));
+    const chainContext = {
+      ...(await this.smartAccountContext(action)),
+      ...(await this.receiverContext(action)),
+    };
     if (!movesValue(action)) {
       // The tool declared value movement but produced a free action. Evaluate
       // anyway so the declaration is not simply trusted.
-      await this.wallet.evaluate(action);
+      await this.wallet.evaluate(action, chainContext);
       return tool.execute(input as never, context);
     }
 
     const grant = await this.wallet.authorize(action, {
+      ...chainContext,
       requireSigner: false,
       ...(context.idempotencyKey ? { idempotencyKey: context.idempotencyKey } : {}),
     });
@@ -1530,11 +1541,14 @@ export async function createFlareAgentRuntime(
       })
     : undefined;
 
+  // The anchor lives on Flare mainnet whatever network the runtime runs on. Its
+  // RPC URL (FLARE_FLARE_RPC_URL on other networks) may carry a provider key.
+  const anchorRpcUrl = resolveRpcUrl('flare', network === 'flare' ? options.rpcUrl : undefined);
+  if (proofrails) registerSensitiveEndpoint(anchorRpcUrl);
   const evidenceVerifier = proofrails
     ? new EvidenceVerifier(proofrails, {
         logger,
-        // The anchor lives on Flare mainnet whatever network the runtime runs on.
-        anchorRpcUrl: resolveRpcUrl('flare', network === 'flare' ? options.rpcUrl : undefined),
+        anchorRpcUrl,
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       })
     : undefined;

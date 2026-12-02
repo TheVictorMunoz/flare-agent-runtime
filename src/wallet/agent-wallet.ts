@@ -1030,7 +1030,9 @@ export class AgentWallet {
       const record = await this.store.getSpend(id);
       if (tolerate(record)) continue;
       throw new ReconciliationRequiredError(
-        `Spend reservation ${id} is ${record?.state ?? 'missing'}, not open, so ${step} was refused. It was closed elsewhere, most likely by reconcile() in another process. Nothing further is signed or sent for this grant; authorize the action again if it is still wanted.`,
+        step === 'signing'
+          ? `Spend reservation ${id} is ${record?.state ?? 'missing'}, not open, so signing was refused and nothing was signed. It was closed elsewhere, most likely by reconcile() in another process. Authorize the action again if it is still wanted.`
+          : `Spend reservation ${id} is ${record?.state ?? 'missing'}, not open, so recording ${step} was refused. It was closed elsewhere, most likely by reconcile() in another process. A transaction signed or broadcast before this point may still land: run reconcile before authorizing the action again.`,
         {
           spendId: id,
           state: record?.state ?? null,

@@ -708,3 +708,26 @@ describe('D6: authority files inside the agent workspace', () => {
     ).toEqual([]);
   });
 });
+
+describe('D4: the ProofRails anchor RPC is redacted too', () => {
+  it('reduces a keyed FLARE_FLARE_RPC_URL to its origin in output', async () => {
+    const keyed = 'https://flare.example-rpc.test/v2/anchor-secret-key-123';
+    vi.stubEnv('FLARE_FLARE_RPC_URL', keyed);
+    try {
+      const runtime = await createFlareAgentRuntime({
+        network: 'coston2',
+        policy: { agent: { name: 'd4-anchor' }, networks: ['coston2'] },
+        store: { kind: 'memory' },
+        logLevel: 'silent',
+        rpcUrl: 'http://127.0.0.1:9',
+        proofrails: { enabled: true },
+      });
+      runtimes.push(runtime);
+      const out = redactString(`anchor read failed at ${keyed}`);
+      expect(out).not.toContain('anchor-secret-key-123');
+      expect(out).toContain('https://flare.example-rpc.test');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

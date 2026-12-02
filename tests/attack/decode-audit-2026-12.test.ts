@@ -135,6 +135,10 @@ async function buildRuntime(policy = basePolicy()): Promise<FlareAgentRuntime> {
   runtimes.push(runtime);
   vi.spyOn(runtime.fassets, 'assetManagerAddress').mockResolvedValue(ASSET_MANAGER);
   vi.spyOn(runtime.fassets, 'directMintingPaymentAddress').mockResolvedValue(CORE_VAULT);
+  vi.spyOn(runtime.fassets, 'coreVaultAddress').mockResolvedValue({
+    address: CORE_VAULT,
+    live: CORE_VAULT,
+  });
   vi.spyOn(runtime.fassets, 'assertMintingOpen').mockResolvedValue(undefined);
   return runtime;
 }
@@ -254,7 +258,10 @@ describe('C1: a destination tag on a Core Vault payment', () => {
       amountDrops: '10200000',
       memoData: mintingMemo(ALICE),
     });
-    vi.mocked(runtime.fassets.directMintingPaymentAddress).mockResolvedValue(undefined);
+    vi.mocked(runtime.fassets.coreVaultAddress).mockResolvedValue({
+      address: undefined,
+      live: undefined,
+    });
     const evaluation = await runtime.evaluate({
       ...action,
       memos: [],
@@ -262,6 +269,40 @@ describe('C1: a destination tag on a Core Vault payment', () => {
     } as AgentAction);
     expect(evaluation.decision).toBe('DENY');
     expect(evaluation.reasons.join(' ')).toMatch(/could not be read/);
+  });
+
+  it('C1-10: with the live read failed, a payment to the known Core Vault is refused, memo or not', async () => {
+    const runtime = await buildRuntime(basePolicy({ xrpl: xrplRules }));
+    vi.mocked(runtime.fassets.coreVaultAddress).mockResolvedValue({
+      address: CORE_VAULT,
+      live: undefined,
+    });
+    vi.mocked(runtime.fassets.assertMintingOpen).mockRejectedValue(new Error('rpc down'));
+    const bare = await runtime.evaluate(
+      coreVaultPayment({ memos: [], directMinting: undefined }) as AgentAction,
+    );
+    expect(bare.decision).toBe('DENY');
+    expect(bare.reasons.join(' ')).toMatch(/exactly one memo/);
+    vi.mocked(runtime.fassets.assertMintingOpen).mockResolvedValue(undefined);
+    const minting = await runtime.evaluate(coreVaultPayment() as AgentAction);
+    expect(minting.decision).toBe('DENY');
+    expect(minting.reasons.join(' ')).toMatch(/Core Vault address could not be read/);
+  });
+
+  it('C1-11: an owner tool goes through the same Core Vault rules as evaluate()', async () => {
+    const runtime = await buildRuntime(basePolicy({ xrpl: xrplRules }));
+    const body = vi.fn(async () => 'ran');
+    runtime.registerTool({
+      name: 'cv_pay',
+      description: 'pays the Core Vault',
+      risk: 'cross-chain-write',
+      inputSchema: { type: 'object' },
+      toAction: async () =>
+        coreVaultPayment({ destinationTag: 1851, memos: [], directMinting: undefined }),
+      execute: body,
+    } as never);
+    await expect(runtime.callTool('cv_pay', {})).rejects.toThrow();
+    expect(body).not.toHaveBeenCalled();
   });
 
   it('control: a clean self-mint to the Core Vault is still allowed', async () => {

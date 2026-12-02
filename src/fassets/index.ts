@@ -169,9 +169,23 @@ function selectorAndData(
   };
 }
 
+/**
+ * Core Vault (direct-minting payment) addresses read from each AssetManager on
+ * 2026-12-02. Used only when the live read fails and nothing was read earlier
+ * in this process, so that an RPC outage cannot make a Core Vault payment look
+ * like an ordinary one. The live value always wins when it can be read.
+ */
+export const KNOWN_CORE_VAULT_ADDRESSES: Readonly<Record<FlareNetworkName, string>> = {
+  flare: 'rfkXSaCZKTg1EZzec2rLDyrWHxRVJdtVXj',
+  songbird: 'rpWpGbeMQSQLhitEHVtfTrArByj3xh5Rt1',
+  coston2: 'rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p',
+  coston: 'rLKM1Sr8CMThK18AxtbDo4r4y59pYq8Xzo',
+};
+
 export class FAssets {
   private assetManager: Address | undefined;
   private settingsCache: FAssetSettings | undefined;
+  private lastCoreVault: string | undefined;
 
   constructor(
     private readonly client: PublicClient,
@@ -340,16 +354,36 @@ export class FAssets {
 
   /** XRPL address used by the direct-minting flow, when the deployment has one. */
   async directMintingPaymentAddress(): Promise<string | undefined> {
-    const assetManager = await this.assetManagerAddress();
+    return (await this.coreVaultAddress()).live;
+  }
+
+  /**
+   * The Core Vault address for policy checks.
+   *
+   * `live` is the value read now, undefined when the read failed. `address` is
+   * the best known value: the live one, else the last one read in this
+   * process, else the pinned value for this network. Policy treats a failed
+   * live read as uncertainty (it refuses tagged payments) while still applying
+   * every Core Vault rule to payments sent to the best known address.
+   */
+  async coreVaultAddress(): Promise<{ address: string | undefined; live: string | undefined }> {
+    let live: string | undefined;
     try {
-      return (await this.client.readContract({
+      const assetManager = await this.assetManagerAddress();
+      const value = (await this.client.readContract({
         address: assetManager,
         abi: ASSET_MANAGER_ABI,
         functionName: 'directMintingPaymentAddress',
       })) as string;
+      live = typeof value === 'string' && value.length > 0 ? value : undefined;
     } catch {
-      return undefined;
+      live = undefined;
     }
+    if (live) this.lastCoreVault = live;
+    return {
+      live,
+      address: live ?? this.lastCoreVault ?? KNOWN_CORE_VAULT_ADDRESSES[this.network],
+    };
   }
 
   /**

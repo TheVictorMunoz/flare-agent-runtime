@@ -14,11 +14,12 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
-import type { Address, Hex } from '../core/types.js';
+import type { Address } from '../core/types.js';
 import { isFlareNetworkName, type FlareNetworkName } from '../flare/chains.js';
 import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
+import { parseUserOperationJson } from '../smart-accounts/user-operation-input.js';
 import { VERSION } from '../version.js';
 import { terminalSafe } from './terminal.js';
 
@@ -45,7 +46,8 @@ Commands:
   simulate --file <action.json>       Simulate an action described in JSON
   evaluate --file <action.json>       Evaluate an action against policy
   execute  --file <action.json>       Run the full pipeline for an action
-  reconcile                           Settle EVM, XRPL and x402 payments a run left open
+  reconcile [--in-flight-lease-minutes <n>]
+                                      Settle EVM, XRPL and x402 payments a run left open
 
   approvals list [--status <s>]       List approval requests
   approvals show <id>                 Show one approval request in full
@@ -62,7 +64,7 @@ Commands:
 
   smart-account lookup <xrpl-address>
   smart-account prepare <xrpl-address> --drops <n> --wallet-id <0-255> --executor-fee <uba>
-                       [--opcode 0xFE|0xFF] [--uop-hash 0x..]
+                       --user-op <file.json> [--opcode 0xFE|0xFF]
 
   fassets status
   fassets prepare-mint --lots <n> [--agent <address>]
@@ -292,6 +294,16 @@ export function authorityFileWarnings(
   return warnings;
 }
 
+/** `--in-flight-lease-minutes <n>` for `reconcile`; omitted means the runtime default. */
+function reconcileOptions(flags: ParsedArgs['flags']): { inFlightLeaseMs?: number } {
+  const raw = flagString(flags, 'in-flight-lease-minutes');
+  if (raw === undefined) return {};
+  if (!/^(0|[1-9]\d*)$/.test(raw)) {
+    throw new Error('--in-flight-lease-minutes must be a whole number of minutes');
+  }
+  return { inFlightLeaseMs: Number(raw) * 60_000 };
+}
+
 async function withRuntime<T>(
   flags: ParsedArgs['flags'],
   command: string,
@@ -345,7 +357,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'reconcile':
         print(
           await withRuntime(flags, head, async (runtime) => ({
-            evm: await runtime.reconcile(),
+            evm: await runtime.reconcile(reconcileOptions(flags)),
             x402: await runtime.x402.reconcile(),
           })),
           true,
@@ -422,7 +434,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'approvals': {
         const [sub, id] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'list' || sub === undefined) {
             const status = flagString(flags, 'status') as
               'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | undefined;
@@ -475,7 +487,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'x402': {
         const [sub, url] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'payments') {
             print(await runtime.x402.listPayments(50), true);
             return 0;
@@ -518,7 +530,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       case 'proofrails': {
         const [sub, id] = rest;
         if (!sub || !id) throw new Error('Usage: flare-agent proofrails receipt|wait|verify <id>');
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'verify') {
             print(await runtime.verifyEvidence(id), true);
             return 0;
@@ -541,7 +553,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         if (!sub || !xrplAccount) {
           throw new Error('Usage: flare-agent smart-account lookup|prepare <xrpl-address>');
         }
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'lookup') {
             print(await runtime.smartAccounts.lookup(xrplAccount), true);
             return 0;
@@ -557,6 +569,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             if (!executorFee || !/^\d+$/.test(executorFee)) {
               throw new Error('smart-account prepare needs --executor-fee <uba>');
             }
+            const userOpPath = flagString(flags, 'user-op');
+            if (!userOpPath) {
+              throw new Error(
+                'smart-account prepare needs --user-op <file.json>: the full PackedUserOperation (a bare hash is not accepted)',
+              );
+            }
             const status = await runtime.status();
             const action = await runtime.smartAccounts.prepareInstruction({
               xrplAccount,
@@ -566,9 +584,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
               executorFeeUBA: BigInt(executorFee),
               opcode: (flagString(flags, 'opcode') ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as
                 '0xFE' | '0xFF',
-              ...(flagString(flags, 'uop-hash')
-                ? { userOperationHash: flagString(flags, 'uop-hash') as Hex }
-                : {}),
+              userOperation: parseUserOperationJson(readFileSync(userOpPath, 'utf8')),
             });
             print(await runtime.prepareXrplPayment(action), true);
             return 0;
@@ -579,7 +595,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'fassets': {
         const [sub] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'status' || sub === undefined) {
             print(
               {
@@ -619,7 +635,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       case 'workflows': {
         const [sub, id] = rest;
-        return withRuntime(flags, head, async (runtime) => {
+        return await withRuntime(flags, head, async (runtime) => {
           if (sub === 'show') {
             if (!id) throw new Error('Usage: flare-agent workflows show <id>');
             const workflow = await runtime.workflows.get(id);

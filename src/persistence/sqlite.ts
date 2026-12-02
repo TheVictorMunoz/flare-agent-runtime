@@ -181,18 +181,33 @@ export class SqliteStore implements Store {
    * added; nothing is dropped or rewritten.
    */
   private migrate(): void {
-    const columns = new Set(
-      (this.db.prepare(`PRAGMA table_info(x402_payments)`).all() as Row[]).map((row) =>
-        text(row, 'name'),
-      ),
-    );
-    for (const [column, type] of [
-      ['authorizer', 'TEXT'],
-      ['spend_id', 'TEXT'],
-    ] as const) {
-      if (!columns.has(column)) {
-        this.db.exec(`ALTER TABLE x402_payments ADD COLUMN ${column} ${type}`);
+    // Under a write lock, so two processes opening the same old database at
+    // once cannot both try to add a column. A "duplicate column" error from a
+    // process that migrated in between is the outcome we wanted, not a failure.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = new Set(
+        (this.db.prepare(`PRAGMA table_info(x402_payments)`).all() as Row[]).map((row) =>
+          text(row, 'name'),
+        ),
+      );
+      for (const [column, type] of [
+        ['authorizer', 'TEXT'],
+        ['spend_id', 'TEXT'],
+      ] as const) {
+        if (columns.has(column)) continue;
+        try {
+          this.db.exec(`ALTER TABLE x402_payments ADD COLUMN ${column} ${type}`);
+        } catch (error) {
+          if (!/duplicate column/i.test(error instanceof Error ? error.message : String(error))) {
+            throw error;
+          }
+        }
       }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
   }
 

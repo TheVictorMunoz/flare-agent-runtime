@@ -881,7 +881,10 @@ export class PolicyEngine {
           );
         }
         const coreVault = context.directMintingPaymentAddress;
-        if (!coreVault) {
+        // A fallback address (last read, or pinned) is good enough to apply the
+        // Core Vault rules but not to send XRP to: if the vault moved, the XRP
+        // would go to an address that no longer mints.
+        if (!coreVault || context.coreVaultUnknown === true) {
           reasons.push(
             'payment carries a direct-minting memo but the Core Vault address could not be read; refusing rather than guessing',
           );
@@ -958,7 +961,7 @@ export class PolicyEngine {
   ): void {
     if (action.type !== 'xrpl_payment') return;
     const coreVault = context.directMintingPaymentAddress;
-    if (!coreVault && context.coreVaultUnknown === true && action.destinationTag !== undefined) {
+    if (context.coreVaultUnknown === true && action.destinationTag !== undefined) {
       reasons.push(
         'the FAssets Core Vault address could not be read, so this tagged payment cannot be ruled out as a Core Vault payment (a tag there mints to the registered recipient of the tag); refusing rather than guessing. Retry when the Flare RPC is reachable',
       );
