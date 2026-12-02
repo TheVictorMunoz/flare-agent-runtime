@@ -1383,6 +1383,21 @@ export async function createFlareAgentRuntime(
         args: [authorizer, nonce],
       })) as boolean;
     },
+    // The same read pinned to one block, with that block's timestamp, so x402
+    // reconciliation decides expiry by chain time (2026-12 audit A4).
+    readAuthorizationSnapshot: async (chainId, token, authorizer, nonce) => {
+      const reader = readerFor(chainId);
+      if (!reader) return undefined;
+      const block = await reader.getBlock({ blockTag: 'latest' });
+      const used = (await reader.readContract({
+        address: token,
+        abi: EIP3009_STATE_ABI,
+        functionName: 'authorizationState',
+        args: [authorizer, nonce],
+        blockNumber: block.number,
+      })) as boolean;
+      return { used, blockNumber: block.number, blockTimestamp: Number(block.timestamp) };
+    },
   });
 
   const proofrailsEnabled =
