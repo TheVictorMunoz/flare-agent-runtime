@@ -87,7 +87,7 @@ function junk(rng: Rng): unknown {
     { toString: 'x' },
     'x'.repeat(int(rng, 1000, 70_000)),
     '\u0000',
-    '‮',
+    '\u202E',
     '١٠٠٠',
     '0x',
     '__proto__',
