@@ -19,6 +19,7 @@ import { defaultDryRunPolicy, type PolicySource } from '../policy/load.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
 import { VERSION } from '../version.js';
+import { terminalSafe } from './terminal.js';
 
 const USAGE = `flare-agent: owner console for the Flare Agent Runtime
 
@@ -133,12 +134,26 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { command, flags };
 }
 
+/**
+ * The one way the CLI writes results. Both forms pass through `terminalSafe`:
+ * JSON escapes C0 controls itself but not DEL, C1 or bidi characters, and a
+ * human-readable string may carry anything an agent put into a record (D2).
+ */
 function print(value: unknown, json: boolean): void {
   if (json || typeof value !== 'string') {
-    process.stdout.write(`${safeStringify(redact(value), 2)}\n`);
+    // A JSON string never holds a raw newline, so the newlines kept here are
+    // the indentation's own and the output still parses.
+    process.stdout.write(
+      `${terminalSafe(safeStringify(redact(value), 2) ?? 'null', { keepNewlines: true })}\n`,
+    );
   } else {
-    process.stdout.write(`${value}\n`);
+    process.stdout.write(`${terminalSafe(value, { keepNewlines: true })}\n`);
   }
+}
+
+/** Write to stderr with the same escaping as `print`. */
+function printError(text: string): void {
+  process.stderr.write(terminalSafe(text, { keepNewlines: true }));
 }
 
 function flagString(flags: ParsedArgs['flags'], name: string): string | undefined {
@@ -162,23 +177,26 @@ function renderApproval(record: {
   summary: Record<string, unknown>;
 }): string {
   const summary = record.summary;
+  // Each value is escaped on its own, newlines included, so no field can start
+  // a line of its own and pose as another field (D2).
+  const field = (value: unknown): string => terminalSafe(String(value ?? '-'));
   const lines = [
-    `Approval ${record.id}`,
-    `  status        ${record.status}`,
-    `  action        ${record.actionType}`,
-    `  network       ${String(summary['network'] ?? '-')}`,
-    `  amount        ${String(summary['amount'] ?? '-')} base units of ${String(summary['asset'] ?? '-')}`,
-    `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${String(summary['usdValue'])}`}`,
-    `  destination   ${String(summary['destination'] ?? '-')}`,
-    `  contract      ${String(summary['contract'] ?? '-')}`,
-    `  function      ${String(summary['functionName'] ?? '-')}`,
-    `  endpoint      ${String(summary['endpoint'] ?? '-')}`,
-    `  facilitator   ${String(summary['facilitator'] ?? '-')}`,
-    `  action hash   ${record.actionHash}`,
-    `  created       ${record.createdAt}`,
-    `  expires       ${record.expiresAt}`,
+    `Approval ${field(record.id)}`,
+    `  status        ${field(record.status)}`,
+    `  action        ${field(record.actionType)}`,
+    `  network       ${field(summary['network'])}`,
+    `  amount        ${field(summary['amount'])} base units of ${field(summary['asset'])}`,
+    `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${field(summary['usdValue'])}`}`,
+    `  destination   ${field(summary['destination'])}`,
+    `  contract      ${field(summary['contract'])}`,
+    `  function      ${field(summary['functionName'])}`,
+    `  endpoint      ${field(summary['endpoint'])}`,
+    `  facilitator   ${field(summary['facilitator'])}`,
+    `  action hash   ${field(record.actionHash)}`,
+    `  created       ${field(record.createdAt)}`,
+    `  expires       ${field(record.expiresAt)}`,
     `  required because:`,
-    ...record.reasons.map((reason) => `    - ${reason}`),
+    ...record.reasons.map((reason) => `    - ${field(reason)}`),
   ];
   return lines.join('\n');
 }
@@ -237,7 +255,7 @@ function resolvePolicySource(
   if (existsSync(defaultPath) || !READ_ONLY_COMMANDS.has(command)) return defaultPath;
 
   if (!quiet) {
-    process.stderr.write(
+    printError(
       `No ${defaultPath} found; continuing with a read-only policy because ${command} cannot move value.
 ` +
         `Commands that can spend require a policy file, or --policy <path>.
@@ -622,12 +640,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       default:
-        process.stderr.write(`Unknown command: ${head}\n\n${USAGE}`);
+        printError(`Unknown command: ${terminalSafe(head)}\n\n${USAGE}`);
         return 1;
     }
   } catch (error) {
     const described = describeError(error);
-    process.stderr.write(`${safeStringify(redact(described), 2)}\n`);
+    printError(`${safeStringify(redact(described), 2) ?? 'null'}\n`);
     return 1;
   }
 }
