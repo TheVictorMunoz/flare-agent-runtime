@@ -15,7 +15,7 @@
  * each target is resolved through FlareContractRegistry at runtime.
  */
 
-import { parseAbi, type Abi } from 'viem';
+import { parseAbi, toFunctionSelector, type Abi } from 'viem';
 
 /** IWNat: wrapping. */
 export const WNAT_ABI = parseAbi([
@@ -78,14 +78,62 @@ export const FLARE_PROTOCOL_ABI: Abi = [
 
 /**
  * Functions whose arguments name an EVM address that receives value or the
- * right to it. Index is the position of that argument.
+ * right to it, or whose holdings the call spends.
  *
- * Policy treats such a receiver more strictly than a plain transfer recipient:
- * it is buried in calldata the agent may never surface, so it must be the
- * agent's own wallet or an address the owner listed in `recipients.allow`.
+ * Keyed by 4-byte selector, never by signature text: a caller-supplied ABI can
+ * name a function anything, and two names can share a selector (for example
+ * `audit_2jv5kf8(address)` hashes to `0xb760faf9`, the selector of
+ * `depositTo(address)`). The EVM dispatches on the selector, so the selector
+ * decides the classification and the arguments are always decoded with the
+ * built-in `signature` listed here.
+ *
+ * `receivers` are argument positions naming who receives value. Policy treats
+ * such a receiver more strictly than a plain transfer recipient: it is buried in
+ * calldata the agent may never surface, so it must be the agent's own wallet or
+ * an address the owner listed in `recipients.allow`. `owners` are positions
+ * naming whose holdings the call spends (ERC-4626 `withdraw` / `redeem`); they
+ * must be the agent itself.
  */
-export const BENEFICIARY_ARGUMENTS: ReadonlyMap<string, number> = new Map([
-  ['depositTo(address)', 0],
-  ['claim(address,address,uint24,bool,(bytes32[],(uint24,bytes20,uint120,uint8))[])', 1],
-  ['setMintingRecipient(uint256,address)', 1],
-]);
+export interface ReceiverArguments {
+  readonly signature: string;
+  readonly receivers: readonly number[];
+  readonly owners: readonly number[];
+}
+
+const RECEIVER_ARGUMENT_LIST: readonly ReceiverArguments[] = [
+  { signature: 'depositTo(address)', receivers: [0], owners: [] },
+  {
+    signature: 'claim(address,address,uint24,bool,(bytes32[],(uint24,bytes20,uint120,uint8))[])',
+    receivers: [1],
+    owners: [],
+  },
+  { signature: 'setMintingRecipient(uint256,address)', receivers: [1], owners: [] },
+  // ERC-4626: the receiver gets the shares or assets; the owner's shares are spent.
+  { signature: 'deposit(uint256,address)', receivers: [1], owners: [] },
+  { signature: 'mint(uint256,address)', receivers: [1], owners: [] },
+  { signature: 'withdraw(uint256,address,address)', receivers: [1], owners: [2] },
+  { signature: 'redeem(uint256,address,address)', receivers: [1], owners: [2] },
+];
+
+/** Receiver and owner argument positions, keyed by lowercase selector. */
+export const RECEIVER_ARGUMENTS: ReadonlyMap<string, ReceiverArguments> = new Map(
+  RECEIVER_ARGUMENT_LIST.map((entry) => [toFunctionSelector(entry.signature).toLowerCase(), entry]),
+);
+
+/** ERC-4626 entry points that move vault assets or shares, keyed by lowercase selector. */
+export const ERC4626_VALUE_SELECTORS: ReadonlyMap<string, string> = new Map(
+  [
+    'deposit(uint256,address)',
+    'mint(uint256,address)',
+    'withdraw(uint256,address,address)',
+    'redeem(uint256,address,address)',
+  ].map((signature) => [toFunctionSelector(signature).toLowerCase(), signature]),
+);
+
+/**
+ * Receiver argument position by signature. Kept for compatibility only:
+ * classification uses `RECEIVER_ARGUMENTS`, keyed by selector.
+ */
+export const BENEFICIARY_ARGUMENTS: ReadonlyMap<string, number> = new Map(
+  RECEIVER_ARGUMENT_LIST.map((entry) => [entry.signature, entry.receivers[0] ?? 0]),
+);

@@ -15,8 +15,8 @@
 
 import { createFlareAgentRuntime } from '../../src/runtime.js';
 import { isRuntimeError } from '../../src/core/errors.js';
-import { MEMO_OPCODE, userOperationHash } from '../../src/smart-accounts/index.js';
-import type { Address } from '../../src/core/types.js';
+import { encodeFunctionData } from 'viem';
+import { MEMO_OPCODE, PERSONAL_ACCOUNT_ABI } from '../../src/smart-accounts/index.js';
 
 const SUBMIT = process.argv.includes('--submit');
 const XRPL_ACCOUNT = process.env['EXAMPLE_XRPL_ACCOUNT'] ?? 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
@@ -74,19 +74,9 @@ async function main(): Promise<void> {
     });
 
     console.log('\n--- 4. prepare a Smart Account instruction carried by an XRPL payment ---');
-    const operationHash = userOperationHash({
-      sender: state.personalAccount,
-      nonce: BigInt(state.nonce),
-      initCode: '0x',
-      // Stand-in call data; a real instruction encodes the Flare call to make.
-      callData: '0x',
-      accountGasLimits: `0x${'00'.repeat(32)}`,
-      preVerificationGas: 100_000n,
-      gasFees: `0x${'00'.repeat(32)}`,
-      paymasterAndData: '0x',
-      signature: '0x',
-    });
-
+    // Policy needs the full operation, never a bare hash: it decodes the
+    // executeUserOp batch and checks every call. This stand-in batch is empty;
+    // a real instruction lists the Flare calls to make.
     const instruction = await runtime.smartAccounts.prepareInstruction({
       xrplAccount: XRPL_ACCOUNT,
       xrplNetwork: 'testnet',
@@ -95,8 +85,21 @@ async function main(): Promise<void> {
       // Stand-ins; use the originating wallet's id and the executor's quoted fee.
       walletId: 0,
       executorFeeUBA: 0n,
-      userOperationHash: operationHash,
-      targets: [settings.assetManager as Address],
+      userOperation: {
+        sender: state.personalAccount,
+        nonce: BigInt(state.nonce),
+        initCode: '0x',
+        callData: encodeFunctionData({
+          abi: PERSONAL_ACCOUNT_ABI,
+          functionName: 'executeUserOp',
+          args: [[]],
+        }),
+        accountGasLimits: `0x${'00'.repeat(32)}`,
+        preVerificationGas: 100_000n,
+        gasFees: `0x${'00'.repeat(32)}`,
+        paymasterAndData: '0x',
+        signature: '0x',
+      },
     });
 
     console.log({

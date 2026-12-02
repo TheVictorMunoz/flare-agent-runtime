@@ -413,7 +413,8 @@ describe('smart accounts: memo instructions route through FAssets direct minting
     opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
     walletId: 0,
     executorFeeUBA: 0n,
-    userOperationHash: `0x${'ab'.repeat(32)}` as Hex,
+    // A full operation: a bare hash is refused since C2.
+    userOperation: FIXTURE_USER_OP,
   };
 
   it('pays the direct-minting address by default, not a provider wallet', async () => {

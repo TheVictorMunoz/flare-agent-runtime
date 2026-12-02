@@ -319,7 +319,7 @@ describe('B3-04: XRPL routing and instruction metadata are bound', () => {
     account: XRPL_ACCOUNT,
     destination: XRPL_DESTINATION,
     amountDrops: '1000000',
-    memos: [{ data: `FE00${'00'.repeat(8)}${'11'.repeat(32)}` }],
+    memos: [{ data: `AB00${'00'.repeat(8)}${'11'.repeat(32)}` }],
   };
 
   it('refuses an unapproved destination tag', async () => {
@@ -334,7 +334,7 @@ describe('B3-04: XRPL routing and instruction metadata are bound', () => {
           Destination: XRPL_DESTINATION,
           Amount: '1000000',
           DestinationTag: 999,
-          Memos: [{ Memo: { MemoData: `FE00${'00'.repeat(8)}${'11'.repeat(32)}` } }],
+          Memos: [{ Memo: { MemoData: `AB00${'00'.repeat(8)}${'11'.repeat(32)}` } }],
         },
       }),
     ).rejects.toThrow(/does not match the authorized action/);
@@ -389,7 +389,7 @@ describe('B3-04: XRPL routing and instruction metadata are bound', () => {
         Account: XRPL_ACCOUNT,
         Destination: XRPL_DESTINATION,
         Amount: '1000000',
-        Memos: [{ Memo: { MemoData: `FE00${'00'.repeat(8)}${'11'.repeat(32)}` } }],
+        Memos: [{ Memo: { MemoData: `AB00${'00'.repeat(8)}${'11'.repeat(32)}` } }],
         Fee: '12',
         Sequence: 42,
         LastLedgerSequence: 5_000_020,

@@ -24,6 +24,7 @@ import { Client, type Wallet } from 'xrpl';
 import { parsePolicy } from '../../src/policy/schema.js';
 import { DevXrplSigner } from '../../src/signers/xrpl-dev.js';
 import { FLARE_NETWORKS } from '../../src/flare/chains.js';
+import { ApprovalRequiredError } from '../../src/core/errors.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../../src/runtime.js';
 import type { Address } from '../../src/core/types.js';
 
@@ -123,6 +124,15 @@ suite('live: Smart Account 0xFF memo instruction on Coston2', () => {
             allowedDestinations: [destination as string],
             allowedNetworks: ['testnet'],
           },
+          // Instructions are off by default. On, policy decodes the operation's
+          // calls and checks each one: the FXRP transfer below needs the token
+          // and method listed and the sink on recipients.allow.
+          smartAccounts: { allowInstructions: true },
+          contracts: {
+            default: 'deny',
+            allow: [{ address: settings.fAsset, methods: ['transfer(address,uint256)'] }],
+          },
+          recipients: { default: 'deny', allow: [sink] },
         }),
       });
 
@@ -164,7 +174,17 @@ suite('live: Smart Account 0xFF memo instruction on Coston2', () => {
           signature: '0x',
         },
       });
-      const paid = await runtime.execute(action);
+      // Every instruction needs the owner, even one whose calls all pass.
+      const raised = await runtime.execute(action).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(raised).toBeInstanceOf(ApprovalRequiredError);
+      const approvalId = (raised as ApprovalRequiredError).approvalId;
+      const pending = await runtime.owner.approvals.get(approvalId);
+      expect(JSON.stringify(pending)).toMatch(/transfer\(address,uint256\)/);
+      await runtime.owner.approvals.approve(approvalId, 'test-owner');
+      const paid = await runtime.execute(action, { approvalId });
       expect(paid.status).toBe('confirmed');
       log('XRPL payment with 0xFF memo confirmed', {
         hash: paid.transactionHash,

@@ -101,6 +101,12 @@ export interface ContractCallAction extends EvmActionBase {
    * re-derives it from the signed bytes.
    */
   readonly beneficiaries?: readonly Address[];
+  /**
+   * EVM addresses whose holdings the call spends (the `owner` of an ERC-4626
+   * `withdraw` / `redeem`). Policy requires each to be this agent. Derived from
+   * the calldata by selector, like `beneficiaries`.
+   */
+  readonly owners?: readonly Address[];
 }
 
 /** ERC-4626 style vault movement. Kept distinct so policy can allow a deposit
@@ -108,7 +114,15 @@ export interface ContractCallAction extends EvmActionBase {
 export interface VaultAction extends EvmActionBase {
   readonly type: 'vault_deposit' | 'vault_withdraw' | 'vault_redeem';
   readonly vault: Address;
+  /** The vault's underlying asset. The runtime reads it from `vault.asset()`. */
   readonly asset?: Address;
+  /**
+   * Decimals of `asset`, read from chain by the runtime. `deposit` and
+   * `withdraw` amounts are in asset units and are priced with these; without
+   * them the action is unpriced. A `redeem` amount is in shares and is always
+   * unpriced.
+   */
+  readonly decimals?: number;
   readonly amount: string;
   readonly receiver: Address;
   readonly owner?: Address;
@@ -195,8 +209,26 @@ export interface SmartAccountInstructionSummary {
   readonly personalAccount?: Address;
   /** keccak256 of the PackedUserOperation for 0xFE. */
   readonly userOperationHash?: Hex;
-  /** Targets the user operation will call. Policy allowlists apply to these. */
+  /**
+   * The full ABI-encoded PackedUserOperation. Required for a 0xFE memo: policy
+   * hashes it, compares the hash with the memo, and decodes its calls. A bare
+   * hash is never accepted, because policy could not see what it authorizes.
+   */
+  readonly userOperation?: Hex;
+  /** Targets the user operation calls, derived from its callData. */
   readonly targets?: readonly Address[];
+  /** The calls the user operation makes, decoded from its callData, for display. */
+  readonly calls?: readonly UserOperationCallSummary[];
+}
+
+/** One call inside a Smart Account user operation, as shown to the owner. */
+export interface UserOperationCallSummary {
+  readonly target: Address;
+  /** Native value attached, wei, decimal string. */
+  readonly value: string;
+  /** Canonical signature, `native transfer` for empty calldata, or `unknown0x…`. */
+  readonly function: string;
+  readonly args: readonly string[];
 }
 
 /** A FAssets (FXRP) operation on the Flare side. */
