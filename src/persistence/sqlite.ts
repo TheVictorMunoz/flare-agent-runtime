@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { systemClock, type Clock } from '../core/clock.js';
 import { safeStringify } from '../core/json.js';
 import type { Hex, JsonObject, SpendState } from '../core/types.js';
-import { evaluateReservation } from './accounting.js';
+import { evaluateReservation, spendTransitionRefusal } from './accounting.js';
 import type {
   ApprovalRecord,
   AuditRecord,
@@ -28,6 +28,7 @@ import type {
   ReserveSpendOutcome,
   ReserveSpendRequest,
   SpendRecord,
+  SpendStateUpdate,
   Store,
   WorkflowRecord,
   X402PaymentRecord,
@@ -295,22 +296,38 @@ export class SqliteStore implements Store {
   async updateSpendState(
     id: string,
     state: SpendState,
-    patch: { txHash?: string; meta?: JsonObject } = {},
-  ): Promise<void> {
-    this.transaction(() => {
+    patch: SpendStateUpdate = {},
+  ): Promise<boolean> {
+    // BEGIN IMMEDIATE holds the write lock from the read to the write, so the
+    // guard is checked against the row that is actually updated, even when
+    // another process shares the file (D1).
+    return this.transaction(() => {
       const row = this.db.prepare(`SELECT * FROM spend WHERE id = ?`).get(id) as Row | undefined;
-      if (!row) return;
+      if (!row) return false;
       const current = this.rowToSpend(row);
-      const meta = patch.meta ? { ...current.meta, ...patch.meta } : current.meta;
-      this.db
-        .prepare(`UPDATE spend SET state = ?, updated_at = ?, tx_hash = ?, meta = ? WHERE id = ?`)
+      if (spendTransitionRefusal(current, state, patch.expect) !== undefined) return false;
+      const correctedFrom =
+        current.state !== state && current.state !== 'reserved' && current.state !== 'submitted'
+          ? current.state
+          : undefined;
+      const meta = {
+        ...current.meta,
+        ...(patch.meta ?? {}),
+        ...(correctedFrom ? { correctedFrom } : {}),
+      };
+      const result = this.db
+        .prepare(
+          `UPDATE spend SET state = ?, updated_at = ?, tx_hash = ?, meta = ? WHERE id = ? AND state = ?`,
+        )
         .run(
           state,
           this.clock.nowIso(),
           patch.txHash ?? current.txHash ?? null,
           safeStringify(meta),
           id,
+          current.state,
         );
+      return Number(result.changes) === 1;
     });
   }
 

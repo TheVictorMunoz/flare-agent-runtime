@@ -35,6 +35,32 @@ export interface SpendRecord {
 /** States that consume the owner's budget. */
 export const CONSUMING_STATES: readonly SpendState[] = ['reserved', 'submitted', 'confirmed'];
 
+/**
+ * States a spend record never leaves, except by the one correction described
+ * on {@link Store.updateSpendState}.
+ */
+export const TERMINAL_SPEND_STATES: readonly SpendState[] = ['confirmed', 'failed', 'released'];
+
+/**
+ * Preconditions for a spend update. The store checks them and writes in one
+ * atomic step, so a reader that decided on an older copy of the record cannot
+ * overwrite a newer one.
+ */
+export interface SpendUpdateGuard {
+  /** Apply only when the record is currently in one of these states. */
+  states?: readonly SpendState[];
+  /** Apply only when none of these `meta` keys is set on the record. */
+  metaAbsent?: readonly string[];
+  /** Apply only when the record carries no transaction hash. */
+  noTxHash?: boolean;
+}
+
+export interface SpendStateUpdate {
+  txHash?: string;
+  meta?: JsonObject;
+  expect?: SpendUpdateGuard;
+}
+
 export interface SpendLimitWindow {
   /** Window length in milliseconds. `null` means "since the beginning". */
   windowMs: number | null;
@@ -170,11 +196,27 @@ export interface Store {
 
   /** Atomic check-and-insert against every supplied window. */
   reserveSpend(request: ReserveSpendRequest): Promise<ReserveSpendOutcome>;
-  updateSpendState(
-    id: string,
-    state: SpendState,
-    patch?: { txHash?: string; meta?: JsonObject },
-  ): Promise<void>;
+  /**
+   * Move a spend record to `state`, atomically with the checks below.
+   *
+   * Returns false, and writes nothing, when the record does not exist, when a
+   * guard in `patch.expect` does not hold, or when the transition is not
+   * allowed. Allowed transitions:
+   *
+   * - from `reserved`: to any state except `proposed`;
+   * - from `submitted`: to `submitted`, `confirmed`, `failed` or `released`
+   *   (never back to `reserved`);
+   * - from a terminal state (`confirmed`, `failed`, `released`): only to the
+   *   same state (a bookkeeping patch), or from `failed`/`released` to
+   *   `confirmed`. That one correction exists for when the chain proves that an
+   *   action whose hold was given up did land; it only ever adds to consumed
+   *   budget, never frees it, and is recorded as `meta.correctedFrom`.
+   *
+   * Without these rules a late `markSigning` or `markSubmitted` could flip a
+   * record that `reconcile()` had released back to `reserved`, after its amount
+   * had already been handed to another action (D1).
+   */
+  updateSpendState(id: string, state: SpendState, patch?: SpendStateUpdate): Promise<boolean>;
   getSpend(id: string): Promise<SpendRecord | undefined>;
   findSpendByIdempotencyKey(key: string): Promise<SpendRecord | undefined>;
   listSpend(filter?: { since?: string; states?: readonly SpendState[] }): Promise<SpendRecord[]>;
