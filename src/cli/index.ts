@@ -10,6 +10,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
@@ -263,6 +264,32 @@ function resolvePolicySource(
     );
   }
   return defaultDryRunPolicy(network);
+}
+
+/**
+ * Warn when a file that decides what the agent may spend sits inside the
+ * directory the MCP server runs in, which is usually the agent's own project.
+ * The policy sets the limits and the store holds approvals; an agent that can
+ * edit either can widen its own budget. A warning, not a refusal: the
+ * quick-start layout keeps both there, and only the operator can move them.
+ */
+export function authorityFileWarnings(
+  files: { label: string; path: string }[],
+  cwd: string = process.cwd(),
+): string[] {
+  const warnings: string[] = [];
+  for (const file of files) {
+    const rel = relative(resolve(cwd), resolve(cwd, file.path));
+    const inside = rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+    if (inside) {
+      warnings.push(
+        `Warning: the ${file.label} (${file.path}) is inside the working directory ${cwd}. ` +
+          `If the agent can write files here it can change its own limits or approvals. ` +
+          `Keep it in a directory the agent cannot write and pass --policy / --store.`,
+      );
+    }
+  }
+  return warnings;
 }
 
 async function withRuntime<T>(
@@ -618,10 +645,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const networkFlag = flagString(flags, 'network') ?? 'coston2';
         if (!isFlareNetworkName(networkFlag)) throw new Error(`Unknown network ${networkFlag}`);
         const mcpNetwork = networkFlag as FlareNetworkName;
+        const mcpPolicy = resolvePolicySource(flags, 'mcp', mcpNetwork, false);
+        const mcpStore = flagString(flags, 'store') ?? '.flare-agent/runtime.db';
+        for (const warning of authorityFileWarnings([
+          ...(typeof mcpPolicy === 'string' ? [{ label: 'policy file', path: mcpPolicy }] : []),
+          { label: 'store', path: mcpStore },
+        ])) {
+          printError(`${terminalSafe(warning)}
+`);
+        }
         const runtime = await createFlareAgentRuntime({
           network: mcpNetwork,
-          policy: resolvePolicySource(flags, 'mcp', mcpNetwork, false),
-          store: { kind: 'sqlite', path: flagString(flags, 'store') ?? '.flare-agent/runtime.db' },
+          policy: mcpPolicy,
+          store: { kind: 'sqlite', path: mcpStore },
           // stdout is the MCP transport; logs must not touch it.
           logLevel: 'warn',
         });

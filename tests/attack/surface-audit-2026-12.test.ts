@@ -23,10 +23,10 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeAction } from '../../src/actions/normalize.js';
 import { AuditLog } from '../../src/core/audit.js';
 import { systemClock, type Clock } from '../../src/core/clock.js';
-import { silentLogger } from '../../src/core/logger.js';
+import { createLogger, silentLogger } from '../../src/core/logger.js';
 import { redact, redactString } from '../../src/core/redact.js';
 import type { Hex, JsonObject } from '../../src/core/types.js';
-import { runCli } from '../../src/cli/index.js';
+import { authorityFileWarnings, runCli } from '../../src/cli/index.js';
 import { isTerminalSafe, terminalSafe } from '../../src/cli/terminal.js';
 import { FlareClient } from '../../src/flare/client.js';
 import { FlareExecutor } from '../../src/flare/executor.js';
@@ -668,5 +668,43 @@ describe('D4: the RPC API key never leaves the process', () => {
     );
     expect(out).not.toContain('XrplKey0123456789');
     expect(out).toContain('wss://xrpl.example');
+  });
+});
+
+describe('D2: log lines cannot carry terminal controls', () => {
+  it('escapes C1 and bidi characters in agent text and the line still parses', () => {
+    const lines: string[] = [];
+    const logger = createLogger({ level: 'info', sink: (line) => lines.push(line) });
+    const payload =
+      'pay ' + String.fromCharCode(0x9b) + '2K ' + String.fromCharCode(0x202e) + 'evil';
+    logger.info('x402 request', { url: payload });
+    const line = lines[0] as string;
+    expect(isTerminalSafe(line)).toBe(true);
+    expect((JSON.parse(line) as { url: string }).url).toBe(payload);
+  });
+});
+
+describe('D6: authority files inside the agent workspace', () => {
+  const cwd = join(tmpdir(), 'agent-project');
+  it('warns for a policy or store inside the working directory', () => {
+    const warnings = authorityFileWarnings(
+      [
+        { label: 'policy file', path: './agent-policy.yaml' },
+        { label: 'store', path: '.flare-agent/runtime.db' },
+      ],
+      cwd,
+    );
+    expect(warnings).toHaveLength(2);
+  });
+  it('stays quiet for files outside it', () => {
+    expect(
+      authorityFileWarnings(
+        [
+          { label: 'policy file', path: join(tmpdir(), 'operator', 'policy.yaml') },
+          { label: 'store', path: '../operator/runtime.db' },
+        ],
+        cwd,
+      ),
+    ).toEqual([]);
   });
 });

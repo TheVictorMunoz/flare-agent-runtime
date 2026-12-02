@@ -287,7 +287,10 @@ export async function guardedFetchFollow(
     const isRedirect = response.status >= 300 && response.status < 400;
     const location = response.headers.get('location');
     if (!isRedirect || !location || options.redirect === 'error') {
-      return { response, url: current.url, request: current, redirected };
+      // The WHATWG-normalised form, so the URL that is stored, priced and shown
+      // to the owner is the one the parser fetched, never a raw spelling that
+      // still carries characters the parser drops.
+      return { response, url: new URL(current.url).href, request: current, redirected };
     }
 
     // The redirect's own body is never read.

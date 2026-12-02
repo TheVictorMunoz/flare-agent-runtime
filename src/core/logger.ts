@@ -5,6 +5,7 @@
  * because stdout is the MCP stdio transport and must stay pure JSON-RPC.
  */
 
+import { terminalSafe } from '../cli/terminal.js';
 import { redact } from './redact.js';
 import { safeStringify } from './json.js';
 
@@ -46,7 +47,10 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       ...bindings,
       ...(fields ?? {}),
     });
-    sink(safeStringify(record));
+    // JSON already escapes C0 controls. C1 controls and bidi/format characters
+    // pass through JSON raw, and log lines carry agent-supplied text into the
+    // owner's terminal, so they are escaped too (as JSON \uXXXX escapes).
+    sink(terminalSafe(safeStringify(record)));
   }
 
   return {

@@ -369,6 +369,13 @@ describe('A1: guardedFetchFollow redirect semantics', () => {
     expect(result.request).toEqual({ url: 'https://b.example/y', method: 'GET', headers: {} });
   });
 
+  it('returns the URL in its normalised form, never the raw spelling', async () => {
+    const { impl } = recordingFetch(() => new Response('ok'));
+    const raw = 'https://A.Example/pay/' + String.fromCharCode(9) + 'x?q=1';
+    const result = await guardedFetchFollow(impl, raw, request, policy, publicTestDns);
+    expect(result.url).toBe('https://a.example/pay/x?q=1');
+  });
+
   it('keeps headers but drops the body on a same-origin 302', async () => {
     const { calls, impl } = recordingFetch((call) =>
       call.url.endsWith('/x')
