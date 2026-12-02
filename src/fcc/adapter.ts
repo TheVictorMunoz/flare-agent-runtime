@@ -142,6 +142,9 @@ export class FccAdapter {
     try {
       const response = await this.fetchImpl(url, {
         headers: { accept: 'application/json', ...this.headers },
+        // Owner headers (often credentials) must not be replayed to whatever a
+        // redirect points at, so redirects are refused rather than followed.
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!response.ok) {
@@ -200,6 +203,9 @@ export class FccAdapter {
           ...this.headers,
         },
         body: JSON.stringify(body),
+        // Owner headers (often credentials) must not be replayed to whatever a
+        // redirect points at, so redirects are refused rather than followed.
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!response.ok) {
@@ -244,6 +250,9 @@ export class FccAdapter {
     try {
       const response = await this.fetchImpl(url, {
         headers: { accept: 'application/json', ...this.headers },
+        // Owner headers (often credentials) must not be replayed to whatever a
+        // redirect points at, so redirects are refused rather than followed.
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (response.status === 404) {
