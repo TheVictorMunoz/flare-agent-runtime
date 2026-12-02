@@ -881,12 +881,12 @@ describe('C6: a byte-order mark before the redemption payout address', () => {
   const bomData = encodeFunctionData({
     abi: ASSET_MANAGER_ABI,
     functionName: 'redeem',
-    args: [1n, `﻿${AGENT_XRPL}`, '0x0000000000000000000000000000000000000000'],
+    args: [1n, `\uFEFF${AGENT_XRPL}`, '0x0000000000000000000000000000000000000000'],
   });
 
   it('the calldata really carries EF BB BF', () => {
-    expect(bomData.toLowerCase()).toContain(Buffer.from(`﻿${AGENT_XRPL}`, 'utf8').toString('hex'));
-    expect(Buffer.from(`﻿${AGENT_XRPL}`, 'utf8').subarray(0, 3).toString('hex')).toBe('efbbbf');
+    expect(bomData.toLowerCase()).toContain(Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').toString('hex'));
+    expect(Buffer.from(`\uFEFF${AGENT_XRPL}`, 'utf8').subarray(0, 3).toString('hex')).toBe('efbbbf');
   });
 
   it('C6-1: actionFromTransaction refuses the BOM payout instead of reading it as this agent', async () => {
@@ -964,12 +964,12 @@ describe('C6: a byte-order mark before the redemption payout address', () => {
         amount: '10000000',
         lots: '1',
         value: '0',
-        redeemerUnderlyingAddress: `﻿${AGENT_XRPL}`,
+        redeemerUnderlyingAddress: `\uFEFF${AGENT_XRPL}`,
         signature: 'redeem(uint256,string,address)',
         selector: bomData.slice(0, 10),
         data: bomData,
       } as unknown as AgentAction,
-      { ...CONTEXT, selfXrplAccount: `﻿${AGENT_XRPL}` },
+      { ...CONTEXT, selfXrplAccount: `\uFEFF${AGENT_XRPL}` },
     );
     expect(evaluation.decision).toBe('DENY');
     expect(evaluation.reasons.join(' ')).toMatch(/not a valid classic XRPL address/);
