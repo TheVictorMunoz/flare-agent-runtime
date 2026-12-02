@@ -284,6 +284,23 @@ export const policySchema = z
         maxLedgerValidityWindow: 200,
       }),
 
+    /**
+     * Flare Smart Account memo instructions (`0xFE` / `0xFF`).
+     *
+     * An instruction makes the agent's personal account on Flare run arbitrary
+     * calls, paid for by a small XRP payment. Off by default: every payment
+     * carrying an instruction memo is denied. When on, the full user operation
+     * must be supplied (never a bare hash), every call it makes is checked
+     * against `contracts` and `recipients`, and the owner must still approve
+     * each instruction after seeing the decoded calls (C2).
+     */
+    smartAccounts: z
+      .object({
+        allowInstructions: z.boolean().default(false),
+      })
+      .strict()
+      .prefault({ allowInstructions: false }),
+
     // FCC is paused (experimental export only), so it is off unless the owner
     // turns it on; a paused integration must not read as enabled.
     fcc: z

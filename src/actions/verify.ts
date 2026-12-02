@@ -19,7 +19,8 @@ import { UnsupportedActionError } from '../core/errors.js';
 import { isFlareNetworkName, networkConfig, networkForChainId } from '../flare/chains.js';
 import { ASSET_MANAGER_ABI } from '../fassets/abi.js';
 import { ASSET_MANAGER_BUILDER_ABI } from '../flare/protocol-abi.js';
-import { ERC4626_ABI, beneficiariesOf, tryDecodeCalldata } from './normalize.js';
+import { readRedeemerUnderlyingAddress } from '../fassets/underlying-address.js';
+import { CANONICAL_UINT, ERC4626_ABI, receiversOf, tryDecodeCalldata } from './normalize.js';
 import type { AgentAction, EvmAction } from './types.js';
 
 function refuse(message: string, details: Record<string, string> = {}): never {
@@ -55,9 +56,29 @@ function assertCalldataShape(action: EvmAction & { data: string; selector: strin
 
 function assertContractCall(action: Extract<AgentAction, { type: 'contract_call' }>): void {
   assertCalldataShape(action);
+  // Receivers and owners are decided by selector with the built-in ABI (C4),
+  // before anything else, so neither a claimed signature nor an `undecodable`
+  // flag can hide one.
+  let receivers: ReturnType<typeof receiversOf>;
+  try {
+    receivers = receiversOf(action.data);
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error));
+  }
+  const sameList = (expected?: readonly string[], stated?: readonly string[]) =>
+    JSON.stringify((expected ?? []).map(lower)) === JSON.stringify((stated ?? []).map(lower));
+  if (!sameList(receivers?.beneficiaries, action.beneficiaries)) {
+    refuse('stated beneficiaries do not match the calldata', { signature: action.signature });
+  }
+  if (!sameList(receivers?.owners, action.owners)) {
+    refuse('stated owners do not match the calldata', { signature: action.signature });
+  }
   if (action.undecodable === true) {
     if (action.signature !== `unknown${action.selector}`) {
       refuse('an undecodable call must not claim a signature');
+    }
+    if (tryDecodeCalldata(action.data) !== null) {
+      refuse('calldata the built-in ABI decodes must not be marked undecodable');
     }
     return;
   }
@@ -78,14 +99,6 @@ function assertContractCall(action: Extract<AgentAction, { type: 'contract_call'
   }
   if (JSON.stringify(decoded.args) !== JSON.stringify(action.args)) {
     refuse('stated arguments do not match the calldata');
-  }
-  // A receiver named in the calldata is what policy checks, so it must come from
-  // the bytes. Dropping it would let a claim to a stranger pass as a claim with
-  // no receiver at all.
-  const expected = beneficiariesOf(decoded.signature, decoded.args);
-  const stated = action.beneficiaries;
-  if (JSON.stringify((expected ?? []).map(lower)) !== JSON.stringify((stated ?? []).map(lower))) {
-    refuse('stated beneficiaries do not match the calldata', { signature: action.signature });
   }
 }
 
@@ -164,17 +177,49 @@ function assertFAsset(
       refuse('stated lots do not match the calldata');
     }
   }
-  if (
-    action.type === 'fasset_redeem' &&
-    String(decoded.args[1]) !== action.redeemerUnderlyingAddress
-  ) {
-    // Policy checks the XRPL address the redemption pays out to (T-redeem).
-    refuse('stated redeemer address does not match the calldata');
+  if (action.type === 'fasset_redeem') {
+    // Policy checks the XRPL address the redemption pays out to (T-redeem). It
+    // is read from the raw calldata bytes, not from viem's decoding, which
+    // strips a leading byte-order mark (C6), and must be a valid classic
+    // address.
+    let payout: string;
+    try {
+      payout = readRedeemerUnderlyingAddress(action.data, 1);
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : String(error));
+    }
+    if (payout !== action.redeemerUnderlyingAddress) {
+      refuse('stated redeemer address does not match the calldata');
+    }
+  }
+}
+
+/** Amount fields that must be spelled canonically, so one amount has one hash (C5). */
+const AMOUNT_FIELDS = ['amount', 'value', 'amountDrops', 'lots'] as const;
+
+function assertCanonicalAmounts(action: AgentAction): void {
+  // x402 amounts come from the paying server's challenge and are validated by
+  // the x402 client.
+  if (action.type === 'x402_payment' || action.type === 'fcc_invoke') return;
+  const record = action as unknown as Record<string, unknown>;
+  for (const field of AMOUNT_FIELDS) {
+    const value = record[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !CANONICAL_UINT.test(value)) {
+      refuse(`${field} ${JSON.stringify(value)} is not a canonical base-unit integer`, { field });
+    }
+  }
+  if (action.type === 'xrpl_payment') {
+    const fee = action.smartAccountInstruction?.executorFeeUBA;
+    if (fee !== undefined && !CANONICAL_UINT.test(fee)) {
+      refuse(`executorFeeUBA ${JSON.stringify(fee)} is not a canonical base-unit integer`);
+    }
   }
 }
 
 /** Refuse an action whose descriptive fields disagree with the bytes it signs. */
 export function assertActionConsistent(action: AgentAction): void {
+  assertCanonicalAmounts(action);
   if (action.domain === 'evm') {
     if (!isFlareNetworkName(action.network)) refuse(`unknown network ${String(action.network)}`);
     if (action.chainId !== networkConfig(action.network).chainId) {

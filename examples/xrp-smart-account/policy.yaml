@@ -41,6 +41,12 @@ xrpl:
   allowedNetworks:
     - testnet
 
+smartAccounts:
+  # Memo instructions make the personal account run calls on Flare. Off by
+  # default. On, every call is checked against contracts and recipients, and
+  # each instruction still needs the owner's approval.
+  allowInstructions: true
+
 approval:
   requiredAboveUnits:
     xrpl:XRP: "50000000"   # anything above 50 XRP needs a human

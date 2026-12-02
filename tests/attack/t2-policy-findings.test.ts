@@ -428,6 +428,8 @@ describe('T2-08: contracts.block and the token contract', () => {
 describe('T2-09: method allowlist and letter case', () => {
   const VAULT_ADDRESS = '0x4444444444444444444444444444444444444444';
   const policy = basePolicy({
+    // The deposit names BOB as its receiver, which must be owner-listed (C3).
+    recipients: { default: 'allow', allow: [BOB], block: [] },
     contracts: {
       default: 'deny',
       allow: [{ address: VAULT_ADDRESS, methods: ['deposit(uint256,address)'] }],
@@ -457,6 +459,8 @@ describe('T2-09: method allowlist and letter case', () => {
     const selector = call('deposit').selector.toUpperCase().replace('0X', '0x');
     const { wallet } = buildHarness(
       basePolicy({
+        // The deposit names BOB as its receiver, which must be owner-listed (C3).
+        recipients: { default: 'allow', allow: [BOB], block: [] },
         contracts: {
           default: 'deny',
           allow: [{ address: VAULT_ADDRESS, methods: [selector] }],

@@ -10,10 +10,17 @@
  * The MCP server exposes the first and never the second.
  */
 
-import { ERC20_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
+import { ERC20_ABI, ERC4626_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
 import { parseUnsignedTransaction, parseXrplPaymentPlan } from './actions/prepared.js';
 import { actionHash } from './actions/hash.js';
-import { isEvmAction, movesValue, type AgentAction, type EvmAction } from './actions/types.js';
+import {
+  isEvmAction,
+  movesValue,
+  type AgentAction,
+  type EvmAction,
+  type VaultAction,
+} from './actions/types.js';
+import { readRedeemerUnderlyingAddress } from './fassets/underlying-address.js';
 import { AuditLog } from './core/audit.js';
 import { systemClock, type Clock } from './core/clock.js';
 import {
@@ -34,6 +41,7 @@ import {
   getAddress,
   http,
   parseAbi,
+  toFunctionSelector,
   toFunctionSignature,
   type Abi,
 } from 'viem';
@@ -319,7 +327,17 @@ export class FlareAgentRuntime {
    * decimals and the engine treats it as unpriced.
    */
   async prepareForPolicy(input: ActionInput | AgentAction): Promise<AgentAction> {
-    const action = this.prepare(input);
+    let action = this.prepare(input);
+    if (action.type === 'contract_call') {
+      action = this.vaultActionFromCall(action) ?? action;
+    }
+    if (
+      action.type === 'vault_deposit' ||
+      action.type === 'vault_withdraw' ||
+      action.type === 'vault_redeem'
+    ) {
+      return this.withVaultMetadata(action);
+    }
     if (action.type !== 'token_transfer' && action.type !== 'token_approve') return action;
     if (action.network !== this.network) return action;
     const metadata = await this.flare.readTokenPolicyMetadata(action.token);
@@ -328,6 +346,75 @@ export class FlareAgentRuntime {
       ...action,
       decimals: metadata.decimals,
       ...(metadata.symbol ? { symbol: metadata.symbol } : {}),
+    };
+  }
+
+  /**
+   * Raw ERC-4626 calldata on a vault the owner listed in `contracts.allow`
+   * becomes a typed vault action, which policy can price from the vault's
+   * asset (C3). On any other contract it stays a `contract_call`: the engine
+   * still checks its receiver and owner, but treats its value as unpriced, so
+   * USD limits fail closed. Only listed vaults are trusted to report their own
+   * asset. `mint` stays a contract call; it is denominated in shares.
+   */
+  private vaultActionFromCall(
+    action: Extract<AgentAction, { type: 'contract_call' }>,
+  ): VaultAction | undefined {
+    if (action.network !== this.network || action.value !== '0') return undefined;
+    const listed = this.policy.contracts.allow.some(
+      (rule) => rule.address?.toLowerCase() === action.contract.toLowerCase(),
+    );
+    if (!listed) return undefined;
+    const selector = action.selector.toLowerCase();
+    const kind = VAULT_SELECTORS.get(selector);
+    if (!kind) return undefined;
+    let decoded: { functionName: string; args: readonly unknown[] };
+    try {
+      decoded = decodeFunctionData({ abi: ERC4626_ABI, data: action.data }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    const [amount, receiver, owner] = decoded.args as [bigint, Address, Address | undefined];
+    return {
+      type: kind,
+      domain: 'evm',
+      network: action.network,
+      chainId: action.chainId,
+      vault: action.contract,
+      amount: amount.toString(),
+      receiver,
+      ...(kind !== 'vault_deposit' && owner ? { owner } : {}),
+      signature: action.signature,
+      selector: action.selector,
+      data: action.data,
+      ...(action.from ? { from: action.from } : {}),
+      ...(action.taskId ? { taskId: action.taskId } : {}),
+      ...(action.idempotencyKey ? { idempotencyKey: action.idempotencyKey } : {}),
+    };
+  }
+
+  /**
+   * The vault's asset and that asset's decimals, read from chain and
+   * overriding anything the caller stated. Unreadable means unpriced.
+   */
+  private async withVaultMetadata(action: VaultAction): Promise<VaultAction> {
+    const { asset: _asset, decimals: _decimals, ...rest } = action;
+    if (action.network !== this.network) return rest;
+    let asset: Address;
+    try {
+      asset = (await this.flare.publicClient.readContract({
+        address: action.vault,
+        abi: ERC4626_ABI,
+        functionName: 'asset',
+      })) as Address;
+    } catch {
+      return rest;
+    }
+    const metadata = await this.flare.readTokenPolicyMetadata(asset).catch(() => undefined);
+    return {
+      ...rest,
+      asset,
+      ...(metadata && action.type !== 'vault_redeem' ? { decimals: metadata.decimals } : {}),
     };
   }
 
@@ -664,9 +751,12 @@ export class FlareAgentRuntime {
    * Accepts the `payment` from the Flare MCP server's
    * `fassets_prepare_minting_payment` (Core Vault minting) or any
    * `{ destination, amountDrops, memoData?, destinationTag? }`. A direct-minting
-   * memo is decoded so policy can check who receives the FXRP. Any other memo
-   * to the Core Vault is refused here: Smart Account instructions go through the
-   * Smart Account tools, which check what the instruction calls.
+   * memo is decoded so policy can check who receives the FXRP. A payment to the
+   * Core Vault is refused here unless it carries a direct-minting memo and no
+   * destination tag, and while FAssets is paused. Smart Account instructions do
+   * not go through this path: they need the full user operation, which the
+   * Smart Account tools take, `smartAccounts.allowInstructions`, and owner
+   * approval of the decoded calls.
    */
   async actionFromXrplPayment(
     input: unknown,
@@ -681,18 +771,27 @@ export class FlareAgentRuntime {
     }
     const memo = plan.memoData ? plan.memoData.replace(/^0x/i, '').toUpperCase() : undefined;
     const directMinting = memo ? decodeDirectMintingMemo(memo) : undefined;
-    if (directMinting) {
+    const coreVault = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
+    const toCoreVault = coreVault !== undefined && plan.destination === coreVault;
+    if (toCoreVault && plan.destinationTag !== undefined) {
+      // DirectMintingFacet reads the tag before the memo: a tag with a
+      // registered recipient mints to that recipient and a donation tag gives
+      // the XRP to the Core Vault. Either way the memo is ignored (C1).
+      throw new UnsupportedActionError(
+        'A payment to the Core Vault must not carry a destination tag: FAssets would mint to the tag’s registered recipient (or keep the XRP as a donation) and ignore the memo.',
+      );
+    }
+    if (directMinting || toCoreVault) {
       // XRP sent to the Core Vault while FAssets is paused cannot be minted
       // until the pause lifts, so refuse before anything is signed.
       await this.fassets.assertMintingOpen();
     }
-    if (memo && !directMinting) {
-      const coreVault = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
-      if (coreVault && plan.destination === coreVault) {
-        throw new UnsupportedActionError(
-          'This memo to the Core Vault is not a direct-minting reference. Smart Account instructions go through smart_account_prepare_instruction / smart_account_execute_instruction, which check what the instruction calls.',
-        );
-      }
+    if (toCoreVault && !directMinting) {
+      throw new UnsupportedActionError(
+        memo
+          ? 'This memo to the Core Vault is not a direct-minting reference. Smart Account instructions go through smart_account_prepare_instruction / smart_account_execute_instruction, which need the full user operation, smartAccounts.allowInstructions and owner approval.'
+          : 'A payment to the Core Vault needs a direct-minting memo naming the FXRP recipient; without one FAssets mints to an account policy did not check.',
+      );
     }
     return {
       type: 'xrpl_payment',
@@ -754,8 +853,12 @@ export class FlareAgentRuntime {
         agentVault,
       };
     }
+    // The payout address exactly as signed: viem's decoding strips a leading
+    // byte-order mark, which made an invalid address read as this agent's (C6).
+    // Throws unless it is a valid classic XRPL address.
+    const redeemer = readRedeemerUnderlyingAddress(data, 1);
     if (decoded.functionName === 'redeem') {
-      const [lots, redeemer] = decoded.args as [bigint, string];
+      const [lots] = decoded.args as [bigint];
       return {
         type: 'fasset_redeem',
         ...common,
@@ -764,7 +867,7 @@ export class FlareAgentRuntime {
         redeemerUnderlyingAddress: redeemer,
       };
     }
-    const [amountUBA, redeemer] = decoded.args as [bigint, string];
+    const [amountUBA] = decoded.args as [bigint];
     return {
       type: 'fasset_redeem',
       ...common,
@@ -797,11 +900,15 @@ export class FlareAgentRuntime {
    */
   private async receiverContext(action: AgentAction): Promise<EvaluationContext> {
     const needsEvm =
-      (action.type === 'contract_call' && action.beneficiaries !== undefined) ||
+      (action.type === 'contract_call' &&
+        (action.beneficiaries !== undefined || action.owners !== undefined)) ||
+      action.type === 'vault_deposit' ||
+      action.type === 'vault_withdraw' ||
+      action.type === 'vault_redeem' ||
       action.type === 'xrpl_payment';
     const needsXrpl = action.type === 'fasset_redeem';
-    const needsCoreVault = action.type === 'xrpl_payment' && (action.memos ?? []).length > 0;
-    if (!needsEvm && !needsXrpl && !needsCoreVault) return {};
+    // Every XRPL payment: a tag-only payment to the Core Vault mints FXRP too (C1).
+    const needsCoreVault = action.type === 'xrpl_payment';
     const [selfEvmAddress, selfXrplAccount, directMintingPaymentAddress] = await Promise.all([
       needsEvm ? this.wallet.evmAddress().catch(() => undefined) : undefined,
       needsXrpl ? this.wallet.xrplAddress().catch(() => undefined) : undefined,
@@ -809,10 +916,35 @@ export class FlareAgentRuntime {
         ? this.fassets.directMintingPaymentAddress().catch(() => undefined)
         : undefined,
     ]);
+    let directMintingOpen: boolean | undefined;
+    let smartAccountPersonalAccount: string | undefined;
+    if (action.type === 'xrpl_payment') {
+      if (directMintingPaymentAddress && action.destination === directMintingPaymentAddress) {
+        directMintingOpen = await this.fassets.assertMintingOpen().then(
+          () => true,
+          (error: unknown) =>
+            // A pause is a definite "no"; a failed read stays unknown, and the
+            // engine refuses both.
+            error instanceof UnsupportedActionError ? false : undefined,
+        );
+      }
+      const carriesInstruction = (action.memos ?? []).some((memo) =>
+        /^(0x)?f[ef]/i.test(memo.data),
+      );
+      if (carriesInstruction) {
+        smartAccountPersonalAccount = await this.smartAccounts
+          .getPersonalAccount(action.account)
+          .catch(() => undefined);
+      }
+    }
+    // Every key is present, undefined when unknown, so a caller's option of the
+    // same name spread earlier can never stand in for what the chain said.
     return {
-      ...(selfEvmAddress ? { selfEvmAddress } : {}),
-      ...(selfXrplAccount ? { selfXrplAccount } : {}),
-      ...(directMintingPaymentAddress ? { directMintingPaymentAddress } : {}),
+      selfEvmAddress,
+      selfXrplAccount,
+      directMintingPaymentAddress,
+      directMintingOpen,
+      smartAccountPersonalAccount,
     };
   }
 
@@ -1316,3 +1448,10 @@ export type { AuthorizationGrant };
 
 const ERC20_TRANSFER = '0xa9059cbb';
 const ERC20_APPROVE = '0x095ea7b3';
+
+/** ERC-4626 selectors the runtime turns into typed vault actions. */
+const VAULT_SELECTORS: ReadonlyMap<string, VaultAction['type']> = new Map([
+  [toFunctionSelector('deposit(uint256,address)').toLowerCase(), 'vault_deposit'],
+  [toFunctionSelector('withdraw(uint256,address,address)').toLowerCase(), 'vault_withdraw'],
+  [toFunctionSelector('redeem(uint256,address,address)').toLowerCase(), 'vault_redeem'],
+]);

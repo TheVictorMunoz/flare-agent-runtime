@@ -16,7 +16,10 @@ import { z } from 'zod';
 import { UnsupportedActionError } from '../core/errors.js';
 
 const hexAddress = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'must be a 0x-prefixed 20-byte address');
-const baseUnits = z.string().regex(/^\d+$/, 'base units as an integer string');
+// Canonical spelling only: "06" and "6" would otherwise be two actions (C5).
+const baseUnits = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/, 'base units as an integer string with no leading zeros');
 
 /** `transaction` from a Flare MCP `*_build_*` tool, or any unsigned EVM call. */
 export const unsignedTransactionSchema = z

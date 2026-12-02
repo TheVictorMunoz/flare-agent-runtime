@@ -84,7 +84,45 @@ async function guard(fn: () => Promise<unknown>): Promise<ToolResult> {
 const addressSchema = z
   .string()
   .regex(/^0x[0-9a-fA-F]{40}$/, 'must be a 0x-prefixed 20-byte address');
-const amountSchema = z.string().regex(/^\d+$/, 'base units as an integer string');
+// Canonical spelling only: "06" and "6" would otherwise be two different actions (C5).
+const amountSchema = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/, 'base units as an integer string with no leading zeros');
+const hexBytesSchema = z.string().regex(/^0x([0-9a-fA-F]{2})*$/, 'must be whole-byte 0x hex');
+const bytes32Schema = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'must be 32 bytes of 0x hex');
+
+/**
+ * The full PackedUserOperation. A bare hash is not accepted: policy must
+ * decode the operation's executeUserOp calls to check them (C2).
+ */
+const userOperationSchema = z
+  .object({
+    sender: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+    nonce: amountSchema,
+    initCode: hexBytesSchema,
+    callData: hexBytesSchema.describe('ABI-encoded PersonalAccount executeUserOp(Call[]) call'),
+    accountGasLimits: bytes32Schema,
+    preVerificationGas: amountSchema,
+    gasFees: bytes32Schema,
+    paymasterAndData: hexBytesSchema,
+    signature: hexBytesSchema,
+  })
+  .strict()
+  .describe('The full PackedUserOperation; integers as decimal strings');
+
+function toUserOperation(input: z.infer<typeof userOperationSchema>) {
+  return {
+    sender: input.sender as Address,
+    nonce: BigInt(input.nonce),
+    initCode: input.initCode as Hex,
+    callData: input.callData as Hex,
+    accountGasLimits: input.accountGasLimits as Hex,
+    preVerificationGas: BigInt(input.preVerificationGas),
+    gasFees: input.gasFees as Hex,
+    paymasterAndData: input.paymasterAndData as Hex,
+    signature: input.signature as Hex,
+  };
+}
 const networkSchema = z.enum(['flare', 'coston2', 'songbird', 'coston']);
 
 export interface McpServerOptions {
@@ -564,17 +602,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Prepare a Smart Account instruction',
       description:
-        'Build the XRPL payment that carries a Smart Account memo instruction (0xFE hash-committed or 0xFF inline), evaluate it against policy, and return the unsigned transaction. Works with no XRPL signer configured.',
+        'Build the XRPL payment that carries a Smart Account memo instruction (0xFE hash-committed or 0xFF inline) from the full user operation, evaluate it against policy, and return the unsigned transaction. Denied unless the owner set smartAccounts.allowInstructions. Policy decodes the operation’s executeUserOp calls and checks each against contracts and recipients; an instruction that passes still needs owner approval. A bare operation hash is not accepted. Works with no XRPL signer configured.',
       inputSchema: {
         xrplAccount: z.string().min(25),
         amountDrops: amountSchema,
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
-        userOperationHash: z
-          .string()
-          .regex(/^0x[0-9a-fA-F]{64}$/)
-          .optional(),
+        userOperation: userOperationSchema,
         destination: z.string().optional(),
         taskId: z.string().optional(),
       },
@@ -585,7 +620,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       walletId,
       executorFeeUBA,
       opcode,
-      userOperationHash,
+      userOperation,
       destination,
       taskId,
     }) =>
@@ -597,7 +632,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           walletId,
           executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
-          ...(userOperationHash ? { userOperationHash: userOperationHash as Hex } : {}),
+          userOperation: toUserOperation(userOperation),
           ...(destination ? { destination } : {}),
           ...(taskId ? { taskId } : {}),
         });
@@ -610,17 +645,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Execute a Smart Account instruction',
       description:
-        'Prepare, evaluate and (when an XRPL signer is configured) sign and submit the XRPL payment carrying the instruction. Fails cleanly with SIGNER_UNAVAILABLE when no signer is present.',
+        'Prepare, evaluate and (when an XRPL signer is configured) sign and submit the XRPL payment carrying the instruction, built from the full user operation. Denied unless the owner set smartAccounts.allowInstructions; every decoded call is checked against contracts and recipients, and the owner must approve the instruction (retry with approvalId). Fails cleanly with SIGNER_UNAVAILABLE when no signer is present.',
       inputSchema: {
         xrplAccount: z.string().min(25),
         amountDrops: amountSchema,
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
-        userOperationHash: z
-          .string()
-          .regex(/^0x[0-9a-fA-F]{64}$/)
-          .optional(),
+        userOperation: userOperationSchema,
         destination: z.string().optional(),
         idempotencyKey: z.string().optional(),
         approvalId: z.string().optional(),
@@ -632,7 +664,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       walletId,
       executorFeeUBA,
       opcode,
-      userOperationHash,
+      userOperation,
       destination,
       idempotencyKey,
       approvalId,
@@ -645,7 +677,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           walletId,
           executorFeeUBA: BigInt(executorFeeUBA),
           opcode: (opcode ?? MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH) as '0xFE' | '0xFF',
-          ...(userOperationHash ? { userOperationHash: userOperationHash as Hex } : {}),
+          userOperation: toUserOperation(userOperation),
           ...(destination ? { destination } : {}),
         });
         return runtime.execute(action, {

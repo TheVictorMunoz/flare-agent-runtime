@@ -15,7 +15,7 @@
  */
 
 import { actionHash } from '../actions/hash.js';
-import type { AgentAction } from '../actions/types.js';
+import type { AgentAction, UserOperationCallSummary } from '../actions/types.js';
 import type { Clock } from '../core/clock.js';
 import {
   ApprovalExpiredError,
@@ -39,6 +39,8 @@ export interface ApprovalSummaryFields {
   endpoint?: string;
   facilitator?: string;
   usdValue?: string | null;
+  /** Calls a Smart Account instruction makes, decoded from its user operation. */
+  calls?: readonly UserOperationCallSummary[];
 }
 
 /** Owner-facing summary of what is being approved. */
@@ -84,7 +86,14 @@ export function summarizeAction(
         facilitator: action.facilitator,
       };
     case 'xrpl_payment':
-      return { ...summary, network: `xrpl:${action.xrplNetwork}`, destination: action.destination };
+      return {
+        ...summary,
+        network: `xrpl:${action.xrplNetwork}`,
+        destination: action.destination,
+        ...(action.smartAccountInstruction?.calls
+          ? { calls: action.smartAccountInstruction.calls }
+          : {}),
+      };
     case 'fasset_reserve_collateral':
     case 'fasset_execute_minting':
     case 'fasset_redeem':

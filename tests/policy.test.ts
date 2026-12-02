@@ -288,6 +288,8 @@ describe('policy: contracts and selectors', () => {
         functionName: 'deposit',
         args: [1n, ALICE],
       }),
+      // The deposit's receiver must be this agent (C3); the runtime supplies who that is.
+      { selfEvmAddress: ALICE },
     );
     expect(evaluation.decision).toBe('ALLOW');
   });

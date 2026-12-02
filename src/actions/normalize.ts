@@ -13,6 +13,7 @@ import {
   toFunctionSignature,
   parseAbi,
   type Abi,
+  type AbiFunction,
 } from 'viem';
 import { UnsupportedActionError } from '../core/errors.js';
 import type { Address, Hex } from '../core/types.js';
@@ -25,7 +26,7 @@ import type {
   TokenTransferAction,
 } from './types.js';
 import { chainIdFor, type FlareNetworkName } from '../flare/chains.js';
-import { BENEFICIARY_ARGUMENTS, FLARE_PROTOCOL_ABI } from '../flare/protocol-abi.js';
+import { FLARE_PROTOCOL_ABI, RECEIVER_ARGUMENTS } from '../flare/protocol-abi.js';
 
 export const ERC20_ABI = parseAbi([
   'function name() view returns (string)',
@@ -44,15 +45,26 @@ export const ERC4626_ABI = parseAbi([
   'function deposit(uint256 assets, address receiver) returns (uint256)',
   'function withdraw(uint256 assets, address receiver, address owner) returns (uint256)',
   'function redeem(uint256 shares, address receiver, address owner) returns (uint256)',
+  'function mint(uint256 shares, address receiver) returns (uint256)',
   'function previewDeposit(uint256 assets) view returns (uint256)',
   'function convertToAssets(uint256 shares) view returns (uint256)',
 ]);
 
-function requireDecimalString(value: string | bigint, field: string): string {
+/**
+ * A base-unit amount in its one canonical spelling: digits, no sign, no leading
+ * zeros except `0` itself.
+ *
+ * The same-action guard compares action hashes, and `"06"` and `"6"` hash
+ * differently while meaning the same amount, so a non-canonical spelling let a
+ * second copy of an open payment through (C5).
+ */
+export const CANONICAL_UINT = /^(0|[1-9]\d*)$/;
+
+export function requireDecimalString(value: string | bigint, field: string): string {
   const text = typeof value === 'bigint' ? value.toString() : value.trim();
-  if (!/^\d+$/.test(text)) {
+  if (!CANONICAL_UINT.test(text)) {
     throw new UnsupportedActionError(
-      `Field ${field} must be a non-negative integer in base units, got ${JSON.stringify(value)}`,
+      `Field ${field} must be a non-negative integer in base units with no leading zeros, got ${JSON.stringify(value)}`,
       { field },
     );
   }
@@ -179,26 +191,73 @@ export function normalizeTokenApprove(input: TokenApproveInput): TokenApproveAct
 const WELL_KNOWN_ABI: Abi = [...ERC20_ABI, ...ERC4626_ABI, ...FLARE_PROTOCOL_ABI] as Abi;
 
 /**
- * Receivers of value named in the decoded arguments of a known protocol
- * function, or undefined when the function names none.
+ * The built-in fragment for each selector the runtime knows. First entry wins,
+ * and no two built-in functions share a selector.
  */
-export function beneficiariesOf(
-  signature: string,
-  args: readonly string[],
-): readonly Address[] | undefined {
-  const index = BENEFICIARY_ARGUMENTS.get(signature);
-  if (index === undefined) return undefined;
-  const value = args[index];
-  if (value === undefined || !/^0x[0-9a-fA-F]{40}$/.test(value)) {
+const WELL_KNOWN_BY_SELECTOR: ReadonlyMap<string, AbiFunction> = (() => {
+  const map = new Map<string, AbiFunction>();
+  for (const entry of WELL_KNOWN_ABI) {
+    if (entry.type !== 'function') continue;
+    const selector = toFunctionSelector(entry).toLowerCase();
+    if (!map.has(selector)) map.set(selector, entry);
+  }
+  return map;
+})();
+
+/** True when the runtime's built-in ABI defines this 4-byte selector. */
+export function isWellKnownSelector(selector: string): boolean {
+  return WELL_KNOWN_BY_SELECTOR.has(selector.toLowerCase());
+}
+
+/** Addresses a call names as receivers of value, and whose holdings it spends. */
+export interface CallReceivers {
+  readonly beneficiaries?: readonly Address[];
+  readonly owners?: readonly Address[];
+}
+
+function addressArg(value: unknown, signature: string): Address {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(value)) {
     throw new UnsupportedActionError(
       `could not read the receiver argument of ${signature} from the calldata`,
       { signature },
     );
   }
-  return [value as Address];
+  return value as Address;
 }
 
-interface DecodedCall {
+/**
+ * Receivers and owners named in calldata, decided by selector alone (C4).
+ *
+ * The selector is what the contract dispatches on, so the classification must
+ * not depend on any name a caller attached to it. The arguments are decoded
+ * only with the built-in fragment for that selector. Calldata whose selector
+ * names a receiver but does not decode under the built-in fragment is refused,
+ * never treated as naming no receiver.
+ */
+export function receiversOf(data: Hex): CallReceivers | undefined {
+  const selector = data.slice(0, 10).toLowerCase();
+  const entry = RECEIVER_ARGUMENTS.get(selector);
+  if (!entry) return undefined;
+  const fragment = WELL_KNOWN_BY_SELECTOR.get(selector);
+  let args: readonly unknown[];
+  try {
+    if (!fragment) throw new Error('no built-in fragment');
+    args = decodeFunctionData({ abi: [fragment], data }).args ?? [];
+  } catch {
+    throw new UnsupportedActionError(
+      `could not read the receiver argument of ${entry.signature} from the calldata`,
+      { signature: entry.signature },
+    );
+  }
+  const beneficiaries = entry.receivers.map((index) => addressArg(args[index], entry.signature));
+  const owners = entry.owners.map((index) => addressArg(args[index], entry.signature));
+  return {
+    ...(beneficiaries.length > 0 ? { beneficiaries } : {}),
+    ...(owners.length > 0 ? { owners } : {}),
+  };
+}
+
+export interface DecodedCall {
   functionName: string;
   signature: string;
   args: readonly string[];
@@ -214,33 +273,45 @@ function stringifyArg(value: unknown): string {
   return String(value);
 }
 
+function decodeWith(fragment: AbiFunction, data: Hex): DecodedCall | null {
+  try {
+    const decoded = decodeFunctionData({ abi: [fragment], data });
+    return {
+      functionName: fragment.name,
+      signature: toFunctionSignature(fragment),
+      args: (decoded.args ?? []).map(stringifyArg),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Try to decode calldata against a supplied ABI, then against well-known
- * interfaces. Returns null when the call cannot be attributed to a function.
+ * Attribute calldata to a function. Returns null when it cannot be.
+ *
+ * A selector the built-in ABI (ERC-20, ERC-4626, Flare protocol) defines is
+ * decoded only with the built-in fragment, whatever ABI the caller supplied.
+ * Before C4 the caller's ABI was tried first, so a fragment with a colliding
+ * selector (`audit_2jv5kf8(address)` for `depositTo(address)`) renamed the call
+ * and hid its receiver. A caller ABI is used only for selectors the runtime does
+ * not know, and is matched by selector, never by name.
  */
 export function tryDecodeCalldata(data: Hex, abi?: Abi): DecodedCall | null {
-  const candidates: Abi[] = abi ? [abi, WELL_KNOWN_ABI] : [WELL_KNOWN_ABI];
-  for (const candidate of candidates) {
+  const selector = data.slice(0, 10).toLowerCase();
+  const builtIn = WELL_KNOWN_BY_SELECTOR.get(selector);
+  if (builtIn) return decodeWith(builtIn, data);
+  if (!abi) return null;
+  for (const entry of abi) {
+    if (entry.type !== 'function') continue;
+    let entrySelector: string;
     try {
-      const decoded = decodeFunctionData({ abi: candidate, data });
-      // Match on the selector, not the name: overloads share a name, so a name
-      // lookup reported WNat `deposit()` as ERC-4626 `deposit(uint256,address)`.
-      const selector = data.slice(0, 10).toLowerCase();
-      const fragment = candidate.find(
-        (entry) =>
-          entry.type === 'function' &&
-          entry.name === decoded.functionName &&
-          toFunctionSelector(entry).toLowerCase() === selector,
-      );
-      if (!fragment || fragment.type !== 'function') continue;
-      return {
-        functionName: decoded.functionName,
-        signature: toFunctionSignature(fragment),
-        args: (decoded.args ?? []).map(stringifyArg),
-      };
+      entrySelector = toFunctionSelector(entry).toLowerCase();
     } catch {
-      // Try the next candidate ABI.
+      continue;
     }
+    if (entrySelector !== selector) continue;
+    const decoded = decodeWith(entry, data);
+    if (decoded) return decoded;
   }
   return null;
 }
@@ -263,7 +334,8 @@ export function normalizeContractCall(input: ContractCallInput): ContractCallAct
         field: 'data',
       });
     }
-    data = input.data as Hex;
+    // One spelling per calldata, so letter case cannot change the action hash (C5).
+    data = input.data.toLowerCase() as Hex;
   } else {
     if (!abi || !input.functionName) {
       throw new UnsupportedActionError(
@@ -285,7 +357,11 @@ export function normalizeContractCall(input: ContractCallInput): ContractCallAct
 
   const selector = data.slice(0, 10) as Hex;
   const decoded = tryDecodeCalldata(data, abi);
-  const beneficiaries = decoded ? beneficiariesOf(decoded.signature, decoded.args) : undefined;
+  // Decided by selector and the built-in ABI, even when the call is otherwise
+  // undecodable, so a receiver can never be hidden behind a caller's ABI (C4).
+  const receivers = receiversOf(data);
+  const beneficiaries = receivers?.beneficiaries;
+  const owners = receivers?.owners;
 
   return {
     type: 'contract_call',
@@ -299,6 +375,7 @@ export function normalizeContractCall(input: ContractCallInput): ContractCallAct
     args: decoded?.args ?? [],
     ...(decoded ? {} : { undecodable: true }),
     ...(beneficiaries ? { beneficiaries } : {}),
+    ...(owners ? { owners } : {}),
   };
 }
 

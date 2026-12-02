@@ -19,12 +19,14 @@ import type { AgentAction } from './types.js';
 const NON_BINDING_FIELDS = new Set(['taskId', 'idempotencyKey']);
 
 /**
- * Lowercase every EVM-address-shaped string so checksum casing cannot produce
- * two different hashes for the same action.
+ * Lowercase every 0x-prefixed hex string (addresses, calldata, selectors,
+ * hashes) so letter case cannot produce two different hashes for the same
+ * bytes. Before C5 only address-shaped strings were folded, so the same
+ * calldata in upper case passed the same-action guard as a different action.
  */
 function normalizeForHash(value: unknown): unknown {
   if (typeof value === 'string') {
-    return /^0x[0-9a-fA-F]{40}$/.test(value) ? value.toLowerCase() : value;
+    return /^0x[0-9a-fA-F]*$/.test(value) ? value.toLowerCase() : value;
   }
   if (Array.isArray(value)) return value.map(normalizeForHash);
   if (value && typeof value === 'object') {
