@@ -225,6 +225,45 @@ describe('C1: a destination tag on a Core Vault payment', () => {
     expect(evaluation.reasons.join(' ')).toMatch(/emergency pause/);
   });
 
+  it('C1-8: a tagged payment is refused when the Core Vault address could not be read', async () => {
+    const { wallet } = buildHarness(basePolicy({ xrpl: xrplRules }));
+    const unknownVault = {
+      ...CONTEXT,
+      directMintingPaymentAddress: undefined,
+      coreVaultUnknown: true,
+    };
+    const tagged = await wallet.evaluate(
+      coreVaultPayment({ destinationTag: 1851, memos: [], directMinting: undefined }),
+      unknownVault,
+    );
+    expect(tagged.decision).toBe('DENY');
+    expect(tagged.reasons.join(' ')).toMatch(/could not be read/);
+    // Without a tag nothing can redirect a mint, so the lookup failure alone
+    // does not block an ordinary payment.
+    const untagged = await wallet.evaluate(
+      coreVaultPayment({ memos: [], directMinting: undefined }),
+      unknownVault,
+    );
+    expect(untagged.reasons.join(' ')).not.toMatch(/could not be read/);
+  });
+
+  it('C1-9: runtime.evaluate refuses a tagged payment when the Core Vault read fails', async () => {
+    const runtime = await buildRuntime(basePolicy({ xrpl: xrplRules }));
+    const action = await runtime.actionFromXrplPayment({
+      destination: CORE_VAULT,
+      amountDrops: '10200000',
+      memoData: mintingMemo(ALICE),
+    });
+    vi.mocked(runtime.fassets.directMintingPaymentAddress).mockResolvedValue(undefined);
+    const evaluation = await runtime.evaluate({
+      ...action,
+      memos: [],
+      destinationTag: 1851,
+    } as AgentAction);
+    expect(evaluation.decision).toBe('DENY');
+    expect(evaluation.reasons.join(' ')).toMatch(/could not be read/);
+  });
+
   it('control: a clean self-mint to the Core Vault is still allowed', async () => {
     const { wallet } = buildHarness(basePolicy({ xrpl: xrplRules }));
     const evaluation = await wallet.evaluate(coreVaultPayment(), CONTEXT);

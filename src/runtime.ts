@@ -946,6 +946,7 @@ export class FlareAgentRuntime {
       directMintingPaymentAddress,
       directMintingOpen,
       smartAccountPersonalAccount,
+      coreVaultUnknown: needsCoreVault && !directMintingPaymentAddress,
     };
   }
 

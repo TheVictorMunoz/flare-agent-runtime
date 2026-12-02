@@ -99,6 +99,13 @@ export interface EvaluationContext {
    */
   directMintingOpen?: boolean;
   /**
+   * Set by the runtime when it could not read the Core Vault address for an
+   * XRPL payment. A tagged payment is then refused: if the destination were the
+   * Core Vault, FAssets would mint to the tag's registered recipient, and that
+   * can no longer be ruled out.
+   */
+  coreVaultUnknown?: boolean;
+  /**
    * The Flare personal account of the paying XRPL account, read from
    * MasterAccountController. A Smart Account instruction runs its calls from
    * here, so it counts as "self" for their receivers. Supplied by the runtime.
@@ -951,6 +958,12 @@ export class PolicyEngine {
   ): void {
     if (action.type !== 'xrpl_payment') return;
     const coreVault = context.directMintingPaymentAddress;
+    if (!coreVault && context.coreVaultUnknown === true && action.destinationTag !== undefined) {
+      reasons.push(
+        'the FAssets Core Vault address could not be read, so this tagged payment cannot be ruled out as a Core Vault payment (a tag there mints to the registered recipient of the tag); refusing rather than guessing. Retry when the Flare RPC is reachable',
+      );
+      return;
+    }
     if (!coreVault || action.destination !== coreVault) return;
 
     if (action.destinationTag !== undefined) {
