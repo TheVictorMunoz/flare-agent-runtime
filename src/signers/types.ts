@@ -62,6 +62,12 @@ export interface XrplTransactionRequest {
    * (FLARE-RT-001).
    */
   ledgerIndexAtPrepare?: number;
+  /**
+   * The XRPL network the transaction is for. `AgentWallet` always sets it from
+   * the authorized action, so a signer can refuse a network it must not sign
+   * for. A development signer treats a missing value as mainnet (D3).
+   */
+  network?: 'mainnet' | 'testnet' | 'devnet';
 }
 
 export interface XrplSignedTransaction {
@@ -74,6 +80,12 @@ export interface XrplSignedTransaction {
 export interface XrplSigner {
   readonly kind: string;
   readonly developmentOnly: boolean;
+  /**
+   * For a development signer: true only when the owner acknowledged mainnet
+   * use (`FLARE_AGENT_ALLOW_MAINNET=true` or `allowMainnet`). `AgentWallet`
+   * refuses an XRPL mainnet signature from a development signer without it.
+   */
+  readonly allowsMainnet?: boolean;
   getAddress(): Promise<string>;
   signTransaction(request: XrplTransactionRequest): Promise<XrplSignedTransaction>;
 }

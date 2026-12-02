@@ -43,6 +43,26 @@ export interface ApprovalSummaryFields {
   calls?: readonly UserOperationCallSummary[];
 }
 
+/**
+ * The endpoint as the owner should see it: the WHATWG serialization, which
+ * percent-encodes control characters, spaces and non-ASCII in the path, query
+ * and fragment and punycodes the host. A schema's `url()` check accepts input
+ * that still carries raw ESC or newline characters, because the parser strips
+ * or encodes them only in its own copy (D2). Input that does not parse is
+ * percent-encoded whole.
+ */
+export function normalizeEndpoint(endpoint: string): string {
+  try {
+    return new URL(endpoint).href;
+  } catch {
+    try {
+      return encodeURI(endpoint);
+    } catch {
+      return '[unparseable endpoint]';
+    }
+  }
+}
+
 /** Owner-facing summary of what is being approved. */
 export function summarizeAction(
   action: AgentAction,
@@ -82,7 +102,7 @@ export function summarizeAction(
         ...summary,
         network: action.caip2,
         destination: action.payTo,
-        endpoint: action.endpoint,
+        endpoint: normalizeEndpoint(action.endpoint),
         facilitator: action.facilitator,
       };
     case 'xrpl_payment':
@@ -112,7 +132,11 @@ export function summarizeAction(
         destination: action.xrplAccount,
       };
     case 'fcc_invoke':
-      return { ...summary, endpoint: action.endpoint, functionName: action.method };
+      return {
+        ...summary,
+        endpoint: normalizeEndpoint(action.endpoint),
+        functionName: action.method,
+      };
     default:
       return summary;
   }

@@ -31,6 +31,7 @@ import type { Address, Hex } from '../core/types.js';
 import type { FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
 import { VERSION } from '../version.js';
+import { isTerminalSafe } from '../cli/terminal.js';
 
 /** Sent to the client at initialize, so an agent knows how the two servers split the work. */
 export const SERVER_INSTRUCTIONS = [
@@ -123,6 +124,22 @@ function toUserOperation(input: z.infer<typeof userOperationSchema>) {
     signature: input.signature as Hex,
   };
 }
+
+/**
+ * Free text from the agent. Control characters (C0, DEL, C1) and invisible
+ * formatting characters (bidi overrides and isolates, zero-width characters)
+ * are refused: they end up in approval records, logs and the owner's terminal,
+ * where an ESC sequence or a bidi override can redraw what the owner is about
+ * to approve, and in HTTP headers, where CR/LF splits a request (D2).
+ */
+const UNSAFE_TEXT_MESSAGE = 'must not contain control or invisible formatting characters';
+const safeTextSchema = z.string().refine(isTerminalSafe, UNSAFE_TEXT_MESSAGE);
+/**
+ * A URL the agent supplies. `url()` alone accepts raw ESC, CR and LF, because
+ * the WHATWG parser strips or encodes them only in its own copy; the original
+ * string, with the controls, is what would be stored and printed.
+ */
+const safeUrlSchema = z.string().url().refine(isTerminalSafe, UNSAFE_TEXT_MESSAGE);
 const networkSchema = z.enum(['flare', 'coston2', 'songbird', 'coston']);
 
 export interface McpServerOptions {
@@ -148,7 +165,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Runtime status',
       description:
-        'Network, signer kinds, addresses, store backend, and openActions: writes that were signed or reserved but never settled. Check these before retrying after an interruption. Contains no secret material.',
+        'Network, signer kinds, addresses, store backend, and openActions: writes that were signed or reserved but never settled. Check these before retrying after an interruption. The RPC endpoint is reported as its origin only (scheme, host, port), so a provider key in its path or query is never returned. Contains no secret material.',
       inputSchema: {},
     },
     async () => guard(() => runtime.status()),
@@ -218,11 +235,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     contract: addressSchema.optional(),
     amount: amountSchema.optional(),
     value: amountSchema.optional(),
-    abi: z.array(z.string()).optional().describe('Human-readable ABI fragments'),
-    functionName: z.string().optional(),
+    abi: z.array(safeTextSchema).optional().describe('Human-readable ABI fragments'),
+    functionName: safeTextSchema.optional(),
     args: z.array(z.unknown()).optional(),
-    data: z.string().optional(),
-    taskId: z.string().optional(),
+    data: safeTextSchema.optional(),
+    taskId: safeTextSchema.optional(),
   };
 
   function toActionInput(
@@ -275,12 +292,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         'Run the full pipeline: simulate, evaluate policy, reserve limits, sign, broadcast and wait. Returns a structured error with recommendedNextAction when policy denies the action or an owner approval is required.',
       inputSchema: {
         ...actionInputSchema,
-        idempotencyKey: z
-          .string()
+        idempotencyKey: safeTextSchema
           .optional()
           .describe('Reuse across retries so the same intent cannot pay twice'),
-        approvalId: z
-          .string()
+        approvalId: safeTextSchema
           .optional()
           .describe('Redeem an owner approval for this exact action'),
         waitForReceipt: z.boolean().optional(),
@@ -316,7 +331,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     .object({
       chainId: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
       to: addressSchema,
-      data: z.string().optional(),
+      data: safeTextSchema.optional(),
       value: amountSchema.optional(),
     })
     .loose()
@@ -326,9 +341,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   const xrplPaymentInput = z
     .object({
-      destination: z.string().min(25),
+      destination: safeTextSchema.min(25),
       amountDrops: amountSchema,
-      memoData: z.string().optional(),
+      memoData: safeTextSchema.optional(),
       destinationTag: z.number().int().min(0).optional(),
     })
     .loose()
@@ -342,7 +357,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: 'Evaluate an unsigned transaction',
       description:
         'Take the `transaction` a Flare MCP server (https://mcp.flare.network) *_build_* tool returned, work out what it does (target contract, function, arguments, who receives value) and return ALLOW, DENY or REQUIRE_APPROVAL with reasons. Simulates as this wallet. Never signs.',
-      inputSchema: { transaction: unsignedTransactionInput, taskId: z.string().optional() },
+      inputSchema: { transaction: unsignedTransactionInput, taskId: safeTextSchema.optional() },
     },
     async ({ transaction, taskId }) =>
       guard(async () => {
@@ -362,13 +377,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         'Sign and send the `transaction` a Flare MCP *_build_* tool returned, only if the owner policy allows exactly what it does: decode, simulate, evaluate, reserve limits, sign, broadcast and wait. Returns a structured error with recommendedNextAction on DENY or when an owner approval is required.',
       inputSchema: {
         transaction: unsignedTransactionInput,
-        taskId: z.string().optional(),
-        idempotencyKey: z
-          .string()
+        taskId: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema
           .optional()
           .describe('Reuse across retries so the same intent cannot pay twice'),
-        approvalId: z
-          .string()
+        approvalId: safeTextSchema
           .optional()
           .describe('Redeem an owner approval for this exact action'),
         waitForReceipt: z.boolean().optional(),
@@ -397,11 +410,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         'Take a `payment` plan, such as the one Flare MCP fassets_prepare_minting_payment returns for minting FXRP through the Core Vault, decode its memo (who receives the minted FXRP) and evaluate it against policy. Returns the unsigned XRPL transaction too. Never signs.',
       inputSchema: {
         payment: xrplPaymentInput,
-        account: z
-          .string()
+        account: safeTextSchema
           .optional()
           .describe('Paying XRPL account; defaults to the configured XRPL signer'),
-        taskId: z.string().optional(),
+        taskId: safeTextSchema.optional(),
       },
     },
     async ({ payment, account, taskId }) =>
@@ -422,9 +434,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         'Sign and submit a `payment` plan with the XRPL signer, only if the owner policy allows it. A direct-minting memo must mint to this wallet or an owner-listed recipient, and the payment must go to the Core Vault. Fails cleanly with SIGNER_UNAVAILABLE when no XRPL signer is configured.',
       inputSchema: {
         payment: xrplPaymentInput,
-        taskId: z.string().optional(),
-        idempotencyKey: z.string().optional(),
-        approvalId: z.string().optional(),
+        taskId: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema.optional(),
+        approvalId: safeTextSchema.optional(),
       },
     },
     async ({ payment, taskId, idempotencyKey, approvalId }) =>
@@ -460,7 +472,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Get an approval request',
       description: 'Details of one approval request, including why it was required.',
-      inputSchema: { id: z.string().min(3) },
+      inputSchema: { id: safeTextSchema.min(3) },
     },
     async ({ id }) => guard(() => found('approval request', id, runtime.approvals.get(id))),
   );
@@ -474,10 +486,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Request a resource without paying, decode the 402 challenge, and report the payment it demands together with how policy would rule on it. Never signs.',
       inputSchema: {
-        url: z.string().url(),
-        method: z.string().optional(),
+        url: safeUrlSchema,
+        method: safeTextSchema.optional(),
         body: z.unknown().optional(),
-        preferNetwork: z.string().optional(),
+        preferNetwork: safeTextSchema.optional(),
       },
     },
     async ({ url, method, body, preferNetwork }) =>
@@ -497,14 +509,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Fetch a resource, paying only if the owner policy authorises the exact payment demanded. Returns the resource plus payment and receipt identifiers. On a lost or conflicting response it returns a reconciliation error and never pays twice.',
       inputSchema: {
-        url: z.string().url(),
-        method: z.string().optional(),
+        url: safeUrlSchema,
+        method: safeTextSchema.optional(),
         body: z.unknown().optional(),
-        headers: z.record(z.string(), z.string()).optional(),
-        preferNetwork: z.string().optional(),
-        idempotencyKey: z.string().optional(),
-        approvalId: z.string().optional(),
-        reference: z.string().optional(),
+        headers: z.record(safeTextSchema, safeTextSchema).optional(),
+        preferNetwork: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema.optional(),
+        approvalId: safeTextSchema.optional(),
+        reference: safeTextSchema.optional(),
       },
     },
     async ({ url, method, body, headers, preferNetwork, idempotencyKey, approvalId, reference }) =>
@@ -546,7 +558,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: 'Get a ProofRails receipt',
       description:
         'Current receipt state. A receipt is complete only at "anchored"; pending and awaiting_anchor mean processing is still running, not that the payment failed.',
-      inputSchema: { receiptId: z.string().min(4) },
+      inputSchema: { receiptId: safeTextSchema.min(4) },
     },
     async ({ receiptId }) =>
       guard(async () => {
@@ -562,7 +574,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Poll with bounded exponential backoff until the receipt anchors or fails. A timeout is reported as "wait", never as a reason to pay again.',
       inputSchema: {
-        receiptId: z.string().min(4),
+        receiptId: safeTextSchema.min(4),
         timeoutMs: z.number().int().min(1000).max(900_000).optional(),
       },
     },
@@ -579,7 +591,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: 'Verify ProofRails evidence',
       description:
         'Download the evidence bundle, recompute its hash, check the manifest inventory and signature, and compare against the on-chain EvidenceAnchored commitment. Returns every check performed and an explicit statement of what a pass does and does not establish.',
-      inputSchema: { receiptId: z.string().min(4) },
+      inputSchema: { receiptId: safeTextSchema.min(4) },
     },
     async ({ receiptId }) => guard(() => runtime.verifyEvidence(receiptId)),
   );
@@ -592,7 +604,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: 'Look up a Smart Account',
       description:
         'Resolve the Flare personal account for an XRPL address and read its balances, nonce, executor and the registered XRPL provider wallets.',
-      inputSchema: { xrplAccount: z.string().min(25) },
+      inputSchema: { xrplAccount: safeTextSchema.min(25) },
     },
     async ({ xrplAccount }) => guard(() => runtime.smartAccounts.lookup(xrplAccount)),
   );
@@ -604,14 +616,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Build the XRPL payment that carries a Smart Account memo instruction (0xFE hash-committed or 0xFF inline) from the full user operation, evaluate it against policy, and return the unsigned transaction. Denied unless the owner set smartAccounts.allowInstructions. Policy decodes the operation’s executeUserOp calls and checks each against contracts and recipients; an instruction that passes still needs owner approval. A bare operation hash is not accepted. Works with no XRPL signer configured.',
       inputSchema: {
-        xrplAccount: z.string().min(25),
+        xrplAccount: safeTextSchema.min(25),
         amountDrops: amountSchema,
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
         userOperation: userOperationSchema,
-        destination: z.string().optional(),
-        taskId: z.string().optional(),
+        destination: safeTextSchema.optional(),
+        taskId: safeTextSchema.optional(),
       },
     },
     async ({
@@ -647,15 +659,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Prepare, evaluate and (when an XRPL signer is configured) sign and submit the XRPL payment carrying the instruction, built from the full user operation. Denied unless the owner set smartAccounts.allowInstructions; every decoded call is checked against contracts and recipients, and the owner must approve the instruction (retry with approvalId). Fails cleanly with SIGNER_UNAVAILABLE when no signer is present.',
       inputSchema: {
-        xrplAccount: z.string().min(25),
+        xrplAccount: safeTextSchema.min(25),
         amountDrops: amountSchema,
         walletId: z.number().int().min(0).max(255),
         executorFeeUBA: amountSchema,
         opcode: z.enum(['0xFE', '0xFF']).optional(),
         userOperation: userOperationSchema,
-        destination: z.string().optional(),
-        idempotencyKey: z.string().optional(),
-        approvalId: z.string().optional(),
+        destination: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema.optional(),
+        approvalId: safeTextSchema.optional(),
       },
     },
     async ({
@@ -719,10 +731,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         'Invoke a registered tool. Tools that move value are authorised through the policy engine before their body runs.',
       inputSchema: {
-        name: z.string().min(3),
+        name: safeTextSchema.min(3),
         input: z.record(z.string(), z.unknown()).optional(),
-        taskId: z.string().optional(),
-        idempotencyKey: z.string().optional(),
+        taskId: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema.optional(),
       },
     },
     async ({ name, input, taskId, idempotencyKey }) =>
@@ -756,7 +768,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Get a cross-chain workflow',
       description: 'Full step-by-step state of one workflow.',
-      inputSchema: { workflowId: z.string().min(3) },
+      inputSchema: { workflowId: safeTextSchema.min(3) },
     },
     async ({ workflowId }) =>
       guard(() => found('workflow', workflowId, runtime.workflows.get(workflowId))),

@@ -14,6 +14,7 @@ import {
 } from 'viem';
 import { ERC20_ABI } from '../actions/normalize.js';
 import { RpcError } from '../core/errors.js';
+import { redactString, registerSensitiveEndpoint, urlOrigin } from '../core/redact.js';
 import type { Address, Hex } from '../core/types.js';
 import { networkConfig, resolveRpcUrl, type FlareNetworkName } from './chains.js';
 import { FtsoReader } from './ftso.js';
@@ -42,6 +43,11 @@ export interface NetworkInfo {
   caip2: string;
   displayName: string;
   nativeSymbol: string;
+  /**
+   * Origin (scheme, host, port) of the configured RPC endpoint. Never the full
+   * URL: providers carry the API key in the path or query, and this value is
+   * returned to the agent by `flare_status` (D4).
+   */
   rpcUrl: string;
   explorerUrl: string;
   isTestnet: boolean;
@@ -55,6 +61,8 @@ export class FlareClient {
   readonly registry: ContractRegistry;
   readonly ftso: FtsoReader;
   private readonly rpcUrl: string;
+  /** What may be shown of `rpcUrl` outside the process. */
+  readonly rpcOrigin: string;
   private readonly tokenCache = new Map<string, TokenMetadata>();
   private readonly policyMetadataCache = new Map<string, { decimals: number; symbol?: string }>();
   /** Block of the last receipt seen per sender, see {@link waitPastOwnWrite}. */
@@ -64,6 +72,11 @@ export class FlareClient {
     const config = networkConfig(network);
     this.network = network;
     this.rpcUrl = resolveRpcUrl(network, options.rpcUrl);
+    this.rpcOrigin = urlOrigin(this.rpcUrl);
+    // Every log line, audit record, tool result and CLI output goes through
+    // redaction, which now reduces this URL to its origin wherever it appears,
+    // including inside viem error messages.
+    registerSensitiveEndpoint(this.rpcUrl);
     this.publicClient = createPublicClient({
       chain: config.chain,
       transport: http(this.rpcUrl),
@@ -83,7 +96,7 @@ export class FlareClient {
       blockNumber = (await this.publicClient.getBlockNumber()).toString();
     } catch (error) {
       throw new RpcError(
-        `Cannot reach ${this.network} RPC at ${this.rpcUrl}: ${error instanceof Error ? error.message : String(error)}`,
+        `Cannot reach ${this.network} RPC at ${this.rpcOrigin}: ${redactString(error instanceof Error ? error.message : String(error))}`,
         { network: this.network },
       );
     }
@@ -93,7 +106,7 @@ export class FlareClient {
       caip2: config.caip2,
       displayName: config.displayName,
       nativeSymbol: config.nativeSymbol,
-      rpcUrl: this.rpcUrl,
+      rpcUrl: this.rpcOrigin,
       explorerUrl: config.explorerUrl,
       isTestnet: config.isTestnet,
       blockNumber,

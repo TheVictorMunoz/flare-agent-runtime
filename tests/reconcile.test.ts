@@ -201,9 +201,10 @@ describe('reconcile: interrupted EVM executions are settled from the chain', () 
     await runtime.close();
   });
 
-  it('releases a reservation that never reached the signer', async () => {
+  it('releases a reservation that never reached the signer, once past the lease', async () => {
     const { runtime, spendId } = await runtimeWithRecord({});
-    const [outcome] = await runtime.reconcile();
+    // Lease 0: the record was just created; the default lease keeps it (D1).
+    const [outcome] = await runtime.reconcile({ inFlightLeaseMs: 0 });
     expect(outcome?.outcome).toBe('released');
     expect((await runtime.store.getSpend(spendId))?.state).toBe('released');
     await runtime.close();
@@ -343,12 +344,12 @@ describe('reconcile: interrupted XRPL payments are settled from the ledger', () 
     await runtime.close();
   });
 
-  it('releases a payment that never reached submission, without a ledger lookup', async () => {
+  it('releases a payment that never reached submission past the lease, without a ledger lookup', async () => {
     const { runtime, spendId, lookup } = await runtimeWithXrplRecord(
       {},
       { outcome: 'unknown', detail: 'unused' },
     );
-    const [outcome] = await runtime.reconcile();
+    const [outcome] = await runtime.reconcile({ inFlightLeaseMs: 0 });
     expect(outcome?.outcome).toBe('released');
     expect(lookup).not.toHaveBeenCalled();
     expect((await runtime.store.getSpend(spendId))?.state).toBe('released');

@@ -9,8 +9,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { systemClock, type Clock } from '../core/clock.js';
-import type { Hex, JsonObject, SpendState } from '../core/types.js';
-import { evaluateReservation } from './accounting.js';
+import type { Hex, SpendState } from '../core/types.js';
+import { evaluateReservation, spendTransitionRefusal } from './accounting.js';
 import type {
   ApprovalRecord,
   AuditRecord,
@@ -18,6 +18,7 @@ import type {
   ReserveSpendOutcome,
   ReserveSpendRequest,
   SpendRecord,
+  SpendStateUpdate,
   Store,
   WorkflowRecord,
   X402PaymentRecord,
@@ -122,15 +123,22 @@ export class MemoryStore implements Store {
   async updateSpendState(
     id: string,
     state: SpendState,
-    patch: { txHash?: string; meta?: JsonObject } = {},
-  ): Promise<void> {
-    await this.mutex.run(() => {
+    patch: SpendStateUpdate = {},
+  ): Promise<boolean> {
+    return this.mutex.run(() => {
       const record = this.spend.get(id);
-      if (!record) return;
+      if (!record) return false;
+      if (spendTransitionRefusal(record, state, patch.expect) !== undefined) return false;
+      const correctedFrom =
+        record.state !== state && record.state !== 'reserved' && record.state !== 'submitted'
+          ? record.state
+          : undefined;
       record.state = state;
       record.updatedAt = this.clock.nowIso();
       if (patch.txHash !== undefined) record.txHash = patch.txHash;
       if (patch.meta) record.meta = { ...record.meta, ...patch.meta };
+      if (correctedFrom) record.meta = { ...record.meta, correctedFrom };
+      return true;
     });
   }
 

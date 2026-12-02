@@ -23,6 +23,7 @@ import {
 import { readRedeemerUnderlyingAddress } from './fassets/underlying-address.js';
 import { AuditLog } from './core/audit.js';
 import { systemClock, type Clock } from './core/clock.js';
+import { registerSensitiveEndpoint } from './core/redact.js';
 import {
   ConfigurationError,
   SignerUnavailableError,
@@ -108,9 +109,31 @@ const EIP3009_STATE_ABI = parseAbi([
 export interface ReconcileOutcome {
   spendId: string;
   idempotencyKey: string;
-  outcome: 'confirmed' | 'released' | 'rebroadcast' | 'unknown';
+  /**
+   * `in_progress`: the record never reached the signer (or, for XRPL,
+   * submission) but is younger than the lease, so an execution may still be
+   * running. It is left open; run reconcile again after the lease.
+   */
+  outcome: 'confirmed' | 'released' | 'rebroadcast' | 'unknown' | 'in_progress';
   transactionHash?: string;
   detail: string;
+}
+
+/**
+ * How long `reconcile()` treats a reservation that has not reached the signer
+ * as possibly still in flight. An execution waits on nonce, fee and autofill
+ * RPCs between `authorize()` and signing; releasing its hold during that wait
+ * let a second action spend the same budget (D1).
+ */
+export const DEFAULT_RECONCILE_LEASE_MS = 10 * 60_000;
+
+export interface ReconcileOptions {
+  /**
+   * Leave never-signed reservations younger than this open, reported as
+   * `in_progress`. Defaults to {@link DEFAULT_RECONCILE_LEASE_MS}. Lower it only
+   * when no execution can be running against the same store.
+   */
+  inFlightLeaseMs?: number;
 }
 
 export interface CreateRuntimeOptions {
@@ -1062,23 +1085,31 @@ export class FlareAgentRuntime {
    * - a signed transaction with no receipt and its nonce still free is
    *   rebroadcast from the stored bytes. That is the same signature, so it can
    *   never become a second payment;
-   * - a reservation that never reached the signer is `released`;
+   * - a reservation that never reached the signer is `released` once it is
+   *   older than the in-flight lease (`options.inFlightLeaseMs`, default 10
+   *   minutes); before that it is reported as `in_progress` and kept, because
+   *   an execution in another process may be waiting on a nonce or fee RPC
+   *   between authorize and signing (D1). The release is a guarded store
+   *   update, and an execution that reaches `markSigning` after it is refused
+   *   and never signs;
    * - a reservation that reached the signer but has no stored signature is left
    *   as it is and reported, because only an operator can tell whether that
    *   signature escaped.
    *
    * XRPL payments are settled from the ledger: validated means confirmed or
    * released by its result code; a payment the server proves absent from every
-   * ledger up to its LastLedgerSequence, now passed, is released. Anything
+   * ledger up to its LastLedgerSequence, now passed, is released. One with no
+   * hash never reached submission and follows the same lease rule. Anything
    * else stays open. x402 records are settled by `x402.reconcile()`.
    */
-  async reconcile(): Promise<ReconcileOutcome[]> {
+  async reconcile(options: ReconcileOptions = {}): Promise<ReconcileOutcome[]> {
+    const leaseMs = options.inFlightLeaseMs ?? DEFAULT_RECONCILE_LEASE_MS;
     const outcomes: ReconcileOutcome[] = [];
     const client = this.flare.publicClient;
     for (const record of await this.wallet.outstandingSignedActions()) {
       if (record.actionType.startsWith('x402')) continue;
       if (record.actionType === 'xrpl_payment') {
-        const outcome = await this.reconcileXrpl(record);
+        const outcome = await this.reconcileXrpl(record, leaseMs);
         if (outcome) outcomes.push(outcome);
         continue;
       }
@@ -1093,11 +1124,21 @@ export class FlareAgentRuntime {
             outcome: 'unknown',
             detail: 'reached the signer but no signed transaction was stored',
           });
-        } else {
-          await this.store.updateSpendState(record.id, 'released', {
-            meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never reached the signer' },
+        } else if (record.state !== 'reserved' || record.txHash) {
+          // A hash or a submitted state means something was sent, whatever
+          // the missing marks say. Only an operator can settle that.
+          outcomes.push({
+            ...base,
+            outcome: 'unknown',
+            ...(record.txHash ? { transactionHash: record.txHash } : {}),
+            detail: `${record.state} with no stored signature; check the chain before settling`,
           });
-          outcomes.push({ ...base, outcome: 'released', detail: 'never reached the signer' });
+        } else {
+          outcomes.push(
+            await this.releaseIfStale(record, leaseMs, 'never reached the signer', {
+              metaAbsent: ['signingStartedAt', 'signedTransaction'],
+            }),
+          );
         }
         continue;
       }
@@ -1108,16 +1149,20 @@ export class FlareAgentRuntime {
         .catch(() => undefined);
       if (receipt) {
         const state = receipt.status === 'success' ? 'confirmed' : 'released';
-        await this.store.updateSpendState(record.id, state, {
+        const applied = await this.store.updateSpendState(record.id, state, {
           txHash: signed.hash,
           meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: receipt.status },
         });
-        outcomes.push({
-          ...base,
-          outcome: state,
-          transactionHash: signed.hash,
-          detail: `receipt ${receipt.status}`,
-        });
+        outcomes.push(
+          applied
+            ? {
+                ...base,
+                outcome: state,
+                transactionHash: signed.hash,
+                detail: `receipt ${receipt.status}`,
+              }
+            : await this.changedUnderneath(record, signed.hash),
+        );
         continue;
       }
 
@@ -1150,21 +1195,78 @@ export class FlareAgentRuntime {
           continue;
         }
       }
-      await this.store.updateSpendState(record.id, 'submitted', {
+      const applied = await this.store.updateSpendState(record.id, 'submitted', {
         txHash: signed.hash,
         meta: { reconciledAt: this.clock.nowIso(), rebroadcast: true },
+        expect: { states: ['reserved', 'submitted'] },
       });
-      outcomes.push({
-        ...base,
-        outcome: 'rebroadcast',
-        transactionHash: signed.hash,
-        detail: 'same signed bytes sent again',
-      });
+      outcomes.push(
+        applied
+          ? {
+              ...base,
+              outcome: 'rebroadcast',
+              transactionHash: signed.hash,
+              detail: 'same signed bytes sent again',
+            }
+          : await this.changedUnderneath(record, signed.hash),
+      );
     }
     return outcomes;
   }
 
-  private async reconcileXrpl(record: SpendRecord): Promise<ReconcileOutcome | undefined> {
+  /**
+   * Release a reservation that never reached the signer (EVM) or submission
+   * (XRPL), but only once it is older than the lease, and only if it is still
+   * exactly that: the store applies the guard atomically, so an execution that
+   * marks the record between our read and our write wins, and one that marks
+   * it after our write is refused by the store and aborts before signing (D1).
+   */
+  private async releaseIfStale(
+    record: SpendRecord,
+    leaseMs: number,
+    reason: string,
+    guard: { metaAbsent?: readonly string[] },
+  ): Promise<ReconcileOutcome> {
+    const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
+    const lastTouched = Date.parse(record.updatedAt || record.createdAt);
+    const ageMs = this.clock.now() - (Number.isFinite(lastTouched) ? lastTouched : 0);
+    if (ageMs < leaseMs) {
+      return {
+        ...base,
+        outcome: 'in_progress',
+        detail: `${reason}, but reserved ${Math.max(0, Math.round(ageMs / 1000))}s ago, inside the ${Math.round(leaseMs / 1000)}s lease; an execution may still be running, so the hold stays. Run reconcile again after the lease.`,
+      };
+    }
+    const released = await this.store.updateSpendState(record.id, 'released', {
+      meta: { reconciledAt: this.clock.nowIso(), releaseReason: reason },
+      expect: { states: ['reserved'], noTxHash: true, ...guard },
+    });
+    return released
+      ? { ...base, outcome: 'released', detail: reason }
+      : this.changedUnderneath(record);
+  }
+
+  /** The record moved while reconcile was deciding; report what it is now. */
+  private async changedUnderneath(
+    record: SpendRecord,
+    transactionHash?: string,
+  ): Promise<ReconcileOutcome> {
+    const now = await this.store.getSpend(record.id);
+    const hash = transactionHash ?? now?.txHash;
+    return {
+      spendId: record.id,
+      idempotencyKey: record.idempotencyKey,
+      outcome:
+        now && (now.state === 'reserved' || now.state === 'submitted') ? 'in_progress' : 'unknown',
+      ...(hash ? { transactionHash: hash } : {}),
+      detail: `changed while reconciling; now ${now?.state ?? 'missing'}, left as it is`,
+    };
+  }
+
+  private async reconcileXrpl(
+    record: SpendRecord,
+    leaseMs: number,
+  ): Promise<ReconcileOutcome | undefined> {
     const base = { spendId: record.id, idempotencyKey: record.idempotencyKey };
     const submission = record.meta['xrplSubmission'] as
       | {
@@ -1175,11 +1277,16 @@ export class FlareAgentRuntime {
       | undefined;
     if (!record.txHash) {
       // Submission is recorded before the network call, so a payment with no
-      // hash was never sent: the signed blob died with the process.
-      await this.store.updateSpendState(record.id, 'released', {
-        meta: { reconciledAt: this.clock.nowIso(), releaseReason: 'never submitted' },
-      });
-      return { ...base, outcome: 'released', detail: 'never submitted' };
+      // hash past the lease was never sent: the signed blob died with the
+      // process. Inside the lease it may still be autofilling or signing.
+      if (record.state !== 'reserved') {
+        return {
+          ...base,
+          outcome: 'unknown',
+          detail: `${record.state} with no transaction hash; check the ledger before settling`,
+        };
+      }
+      return this.releaseIfStale(record, leaseMs, 'never submitted', {});
     }
     if (submission?.network && submission.network !== this.xrplOptions.network) return undefined;
     const final = await this.xrplClient().finalOutcome(
@@ -1191,11 +1298,13 @@ export class FlareAgentRuntime {
       return { ...base, outcome: 'unknown', transactionHash: record.txHash, detail: final.detail };
     }
     const state = final.outcome === 'success' ? 'confirmed' : 'released';
-    await this.store.updateSpendState(record.id, state, {
+    const applied = await this.store.updateSpendState(record.id, state, {
       txHash: record.txHash,
       meta: { reconciledAt: this.clock.nowIso(), reconciledStatus: final.detail },
     });
-    return { ...base, outcome: state, transactionHash: record.txHash, detail: final.detail };
+    return applied
+      ? { ...base, outcome: state, transactionHash: record.txHash, detail: final.detail }
+      : this.changedUnderneath(record, record.txHash);
   }
 
   async close(): Promise<void> {
@@ -1271,6 +1380,9 @@ export async function createFlareAgentRuntime(
   );
 
   const flare = new FlareClient(network, options.rpcUrl ? { rpcUrl: options.rpcUrl } : {});
+  // A custom XRPL endpoint may carry a key in its path or query; redaction
+  // reduces it to its origin wherever it appears in output (D4).
+  if (options.xrpl?.endpoint) registerSensitiveEndpoint(options.xrpl.endpoint);
 
   const priceResolver =
     options.priceResolver ??
