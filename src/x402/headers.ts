@@ -115,8 +115,44 @@ export function encodePaymentSignatureHeader(payload: X402PaymentPayload): strin
   return encodeBase64Json(payload);
 }
 
+/** Longest PAYMENT-RESPONSE header accepted, in characters of base64. */
+export const MAX_PAYMENT_RESPONSE_HEADER_LENGTH = 16 * 1024;
+
+/**
+ * Settlement fields the client stores as they are. Receipt references are
+ * read through a separate string-only filter, so they are not listed.
+ */
+const SETTLE_STRING_FIELDS = ['transaction', 'network', 'payer'] as const;
+
+/**
+ * Decode and structurally validate a PAYMENT-RESPONSE header.
+ *
+ * It arrives after the authorization is signed, so the caller treats any
+ * failure here as an unknown payment outcome, not as a bad challenge. The
+ * checks exist so a server cannot put a non-string where a transaction hash or
+ * receipt id is stored, or an object where a boolean decides `settled`.
+ */
 export function decodePaymentResponseHeader(header: string): X402SettleResponse {
-  return decodeBase64Json<X402SettleResponse>(header, 'PAYMENT-RESPONSE');
+  if (header.length > MAX_PAYMENT_RESPONSE_HEADER_LENGTH) {
+    throw new X402ChallengeInvalidError(
+      `PAYMENT-RESPONSE header is longer than ${MAX_PAYMENT_RESPONSE_HEADER_LENGTH} characters`,
+      { length: header.length },
+    );
+  }
+  const decoded = decodeBase64Json<unknown>(header, 'PAYMENT-RESPONSE');
+  if (!isPlainObject(decoded)) {
+    throw new X402ChallengeInvalidError('PAYMENT-RESPONSE is not a JSON object');
+  }
+  if (typeof decoded['success'] !== 'boolean') {
+    throw new X402ChallengeInvalidError('PAYMENT-RESPONSE success is not a boolean');
+  }
+  for (const field of SETTLE_STRING_FIELDS) {
+    const value = decoded[field];
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      throw new X402ChallengeInvalidError(`PAYMENT-RESPONSE ${field} is not a string`, { field });
+    }
+  }
+  return decoded as unknown as X402SettleResponse;
 }
 
 /** Case-insensitive header read that also checks the legacy alias. */

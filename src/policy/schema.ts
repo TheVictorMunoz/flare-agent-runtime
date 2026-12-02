@@ -16,6 +16,7 @@
  */
 
 import { z } from 'zod';
+import { DEFAULT_MAX_RESPONSE_BYTES, MAX_RESPONSE_BYTES_CEILING } from '../core/bounded-body.js';
 
 const decimalString = z.string().regex(/^\d+(\.\d+)?$/, 'must be a non-negative decimal string');
 
@@ -362,6 +363,18 @@ export const policySchema = z
         allowPrivateNetworks: z.boolean().default(false),
         /** Redirect hops to follow. Every hop is re-checked against this policy. */
         maxRedirects: z.number().int().min(0).max(10).default(3),
+        /**
+         * Largest response body the runtime reads from an agent-chosen URL.
+         * The stream is cancelled at this many bytes, so a hostile host cannot
+         * stream the wallet process out of memory. 4 MiB by default, 64 MiB
+         * at most.
+         */
+        maxResponseBytes: z
+          .number()
+          .int()
+          .positive()
+          .max(MAX_RESPONSE_BYTES_CEILING)
+          .default(DEFAULT_MAX_RESPONSE_BYTES),
       })
       .strict()
       .prefault({
@@ -369,6 +382,7 @@ export const policySchema = z
         allowedHosts: [],
         allowPrivateNetworks: false,
         maxRedirects: 3,
+        maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
       }),
   })
   .strict();
