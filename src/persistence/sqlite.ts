@@ -110,7 +110,9 @@ CREATE TABLE IF NOT EXISTS x402_payments (
   business_reference TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  meta TEXT NOT NULL DEFAULT '{}'
+  meta TEXT NOT NULL DEFAULT '{}',
+  authorizer TEXT,
+  spend_id TEXT
 );
 CREATE INDEX IF NOT EXISTS x402_idem ON x402_payments(idempotency_key);
 
@@ -167,6 +169,30 @@ export class SqliteStore implements Store {
 
   async init(): Promise<void> {
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * Additive migrations for databases created by an earlier version.
+   *
+   * `CREATE TABLE IF NOT EXISTS` leaves an existing table as it was, so a
+   * column added to SCHEMA is added here too. Only nullable columns are ever
+   * added; nothing is dropped or rewritten.
+   */
+  private migrate(): void {
+    const columns = new Set(
+      (this.db.prepare(`PRAGMA table_info(x402_payments)`).all() as Row[]).map((row) =>
+        text(row, 'name'),
+      ),
+    );
+    for (const [column, type] of [
+      ['authorizer', 'TEXT'],
+      ['spend_id', 'TEXT'],
+    ] as const) {
+      if (!columns.has(column)) {
+        this.db.exec(`ALTER TABLE x402_payments ADD COLUMN ${column} ${type}`);
+      }
+    }
   }
 
   async close(): Promise<void> {
@@ -513,6 +539,8 @@ export class SqliteStore implements Store {
       status: text(row, 'status') as X402PaymentRecord['status'],
       transactionHash: optionalText(row, 'transaction_hash'),
       payer: optionalText(row, 'payer'),
+      authorizer: optionalText(row, 'authorizer'),
+      spendId: optionalText(row, 'spend_id'),
       receiptId: optionalText(row, 'receipt_id'),
       receiptUrl: optionalText(row, 'receipt_url'),
       verifierUrl: optionalText(row, 'verifier_url'),
@@ -530,8 +558,8 @@ export class SqliteStore implements Store {
         `INSERT INTO x402_payments (id, idempotency_key, action_hash, endpoint, network, token,
            amount, pay_to, facilitator, nonce, valid_until, status, transaction_hash, payer,
            receipt_id, receipt_url, verifier_url, receipt_status, business_reference,
-           created_at, updated_at, meta)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           created_at, updated_at, meta, authorizer, spend_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         record.id,
@@ -556,6 +584,8 @@ export class SqliteStore implements Store {
         record.createdAt,
         record.updatedAt,
         safeStringify(record.meta),
+        record.authorizer ?? null,
+        record.spendId ?? null,
       );
   }
 

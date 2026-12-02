@@ -122,7 +122,16 @@ export interface X402PaymentRecord {
   validUntil: number;
   status: 'signed' | 'submitted' | 'settled' | 'failed' | 'unknown';
   transactionHash?: string | undefined;
+  /** The payer the service reported in PAYMENT-RESPONSE. A claim, not a fact. */
   payer?: string | undefined;
+  /**
+   * The address that signed the authorization (`authorization.from`),
+   * recorded before signing. Reconciliation reads the chain for this address.
+   * Absent on rows written before it existed.
+   */
+  authorizer?: string | undefined;
+  /** The spend reservation this payment holds, recorded before signing. */
+  spendId?: string | undefined;
   receiptId?: string | undefined;
   receiptUrl?: string | undefined;
   verifierUrl?: string | undefined;
