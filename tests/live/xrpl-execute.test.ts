@@ -18,7 +18,7 @@ import { Client, type Wallet } from 'xrpl';
 import { PolicyDeniedError, ReconciliationRequiredError } from '../../src/core/errors.js';
 import { parsePolicy } from '../../src/policy/schema.js';
 import { DevXrplSigner } from '../../src/signers/xrpl-dev.js';
-import { MEMO_OPCODE, encodeInstructionMemo } from '../../src/smart-accounts/index.js';
+import { toMemoHex } from '../../src/xrpl/client.js';
 import { createFlareAgentRuntime, type FlareAgentRuntime } from '../../src/runtime.js';
 import type { XrplPaymentAction } from '../../src/actions/types.js';
 
@@ -34,12 +34,10 @@ suite('live: XRPL signed execution', () => {
   let runtime: FlareAgentRuntime;
   let confirmedHash: string;
 
-  const memo = encodeInstructionMemo({
-    opcode: MEMO_OPCODE.CUSTOM_INSTRUCTION_HASH,
-    walletId: 0,
-    executorFeeUBA: 0n,
-    userOperationHash: `0x${'11'.repeat(32)}`,
-  });
+  // A plain memo: this suite covers ordinary XRPL execution. Smart Account
+  // instruction memos are denied unless the owner enables them, and have their
+  // own live test (smart-account-memo.test.ts).
+  const memo = { memoData: toMemoHex('flare-agent-runtime live test') };
 
   function payment(amountDrops: string, destination?: string): XrplPaymentAction {
     return {
@@ -121,7 +119,7 @@ suite('live: XRPL signed execution', () => {
       expect(meta.TransactionResult).toBe('tesSUCCESS');
       expect(meta.delivered_amount).toBe('2000000');
 
-      // The Smart Account memo survived the round trip byte for byte.
+      // The memo survived the round trip byte for byte.
       const json = (tx.result.tx_json ?? tx.result) as Record<string, unknown>;
       const memos = json['Memos'] as { Memo: { MemoData: string } }[] | undefined;
       expect(memos?.[0]?.Memo.MemoData).toBe(memo.memoData);

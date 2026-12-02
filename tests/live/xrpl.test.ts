@@ -45,7 +45,7 @@ suite('live: XRPL testnet', () => {
       account: READ_TARGET,
       destination: 'rEyj8nsHLdgt79KJWzXR5BgF7ZbaohbXwq',
       amountDrops: '1000',
-      memos: [{ data: 'FE00' + '00'.repeat(8) + '00'.repeat(32) }],
+      memos: [{ data: 'AB00' + '00'.repeat(8) + '00'.repeat(32) }],
     });
 
     expect(prepared.transaction.TransactionType).toBe('Payment');
@@ -80,7 +80,7 @@ suite('live: XRPL testnet', () => {
       account: READ_TARGET,
       destination: 'rEyj8nsHLdgt79KJWzXR5BgF7ZbaohbXwq',
       amountDrops: '1000',
-      memos: [{ data: 'FE00' + '00'.repeat(8) + '00'.repeat(32) }],
+      memos: [{ data: 'AB00' + '00'.repeat(8) + '00'.repeat(32) }],
     });
 
     const { wallet, xrplSigner } = buildHarness(
@@ -102,7 +102,7 @@ suite('live: XRPL testnet', () => {
       account: READ_TARGET,
       destination: 'rEyj8nsHLdgt79KJWzXR5BgF7ZbaohbXwq',
       amountDrops: '1000',
-      memos: [{ data: 'FE00' + '00'.repeat(8) + '00'.repeat(32) }],
+      memos: [{ data: 'AB00' + '00'.repeat(8) + '00'.repeat(32) }],
     });
 
     // The signer here is the in-memory recorder, so this reaches a signature
