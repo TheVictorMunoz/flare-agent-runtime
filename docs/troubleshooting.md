@@ -49,7 +49,59 @@ than an ignored setting. Fix the spelling.
 
 If `approval.requireWhenUnpriced` is true, an action the price resolver cannot
 value needs a human. Either configure a price source, add a static price, or
-decide that unpriced actions may proceed.
+decide that unpriced actions may proceed. ERC-4626 `mint` and `redeem` amounts
+are shares and are always unpriced, as is any raw ERC-4626 call on a vault not
+listed in `contracts.allow`; use a `perAsset` unit limit or approval.
+
+**`smartAccounts.allowInstructions is false`**
+
+The XRPL payment carries an `0xFE` or `0xFF` Smart Account memo. Instructions
+are off by default. The owner enables them with
+`smartAccounts.allowInstructions: true`; every instruction then still needs
+approval.
+
+**`a bare hash is refused, supply the full userOperation`** or
+**`A bare userOperationHash is refused`**
+
+Pass `userOperation`, the full `PackedUserOperation`, to `prepareInstruction`
+or to the MCP Smart Account tools. Policy decodes its calls; a hash alone does
+not show them. `flare-agent smart-account prepare` cannot pass one.
+
+**`payment to the Core Vault ... carries destination tag`** or **`A payment to the Core Vault must not carry a destination tag`**
+
+Remove the destination tag. FAssets reads the tag before the memo and would mint
+to the tag's registered recipient.
+
+**`the FAssets Core Vault address could not be read, so this tagged payment cannot be ruled out`**
+
+The Flare RPC failed while a tagged XRPL payment was evaluated. Retry when the
+RPC is reachable.
+
+**`a payment to the Core Vault must carry exactly one memo`**
+
+A Core Vault payment needs one direct-minting reference or one Smart Account
+instruction memo. Use the `payment` from `fassets_prepare_minting_payment` or
+`prepareDirectMintingPayment()` unchanged.
+
+**`whether FAssets minting is open could not be established`**
+
+The runtime could not read whether FAssets is paused. Retry when the Flare RPC
+is reachable.
+
+**`must be a non-negative integer in base units with no leading zeros`** or **`is not a canonical base-unit integer`**
+
+Amounts are base-unit integer strings with no sign, decimal point or leading
+zeros: `6`, not `06`.
+
+**`the call spends the vault shares of ...`**
+
+An ERC-4626 `withdraw` or `redeem` names an owner other than this wallet. Only
+the agent's own shares can be spent.
+
+**`redemption payout address ... is not a valid classic XRPL address`**
+
+The payout string in the redemption calldata is not exactly a checksummed
+classic address. Invisible characters such as a byte-order mark count.
 
 ## Signing errors
 
@@ -73,6 +125,17 @@ Other causes:
 The transaction presented for signing differs from the one policy evaluated. A
 grant authorizes one action. Do not modify the prepared transaction between
 `authorize()` and signing.
+
+**`The development XRPL signer is blocked on XRPL mainnet`** (or `on XRPL an unstated network`)
+
+The development XRPL signer refuses mainnet, and a request without a network,
+unless `FLARE_AGENT_ALLOW_MAINNET=true`. Use a production signer for real funds.
+
+**`RECONCILIATION_REQUIRED: Spend reservation ... not open, so ... was refused`**
+
+The reservation was closed elsewhere, usually by `reconcile` in another process,
+before this execution signed. Nothing was signed or sent. Authorize the action
+again if it is still wanted.
 
 **`SIGNER_UNAVAILABLE: already been used to sign`**
 
@@ -116,6 +179,24 @@ allow subdomains; a bare `example.com` matches only that exact host.
 Raise `http.maxRedirects` (maximum 10) if the endpoint needs more redirects.
 Each redirect is checked against the policy.
 
+**`Refusing to replay a POST request across origins on a 307 redirect`**
+
+A 307 or 308 redirect to another origin is refused for a request with a body,
+so the body and caller headers are not sent to that origin. Call the final URL
+directly.
+
+**`The response body exceeded the ... byte limit (http.maxResponseBytes)`**
+
+The response is larger than `http.maxResponseBytes` (default 4 MiB). Raise it,
+up to 64 MiB, if the endpoint legitimately returns more. If this happens on a
+paid request, the payment ends `unknown` and needs `reconcile`.
+
+**`X402_RECONCILIATION_REQUIRED` after a redirect, 4xx or unreadable `PAYMENT-RESPONSE`**
+
+Every answer after signing other than a 2xx with a readable `PAYMENT-RESPONSE`
+leaves the payment `unknown`. Run `reconcile`; do not repeat the request. See
+[`runbook.md`](runbook.md#x402_reconciliation_required).
+
 **`X402_CHALLENGE_INVALID`**
 
 The server returned 402 without a usable `PAYMENT-REQUIRED` header, or the
@@ -138,6 +219,31 @@ are well below them. Investigate the receipt before raising a limit.
 
 The bundle is larger than `maxBundleBytes`, which can be set in
 `VerifyEvidenceOptions`.
+
+**`manifest_signature` fails with a missing signature or key**
+
+The bundle has no `manifest.sig` or `public_key.pem`. An unsigned bundle is
+never `verified`.
+
+**`onchain_anchor` fails with `registry lists ... not the pinned ...`**
+
+The ProofRails contract registry names a different `EvidenceAnchor` for chain
+14 than the address pinned in the runtime. Contact ProofRails before trusting
+the receipt; the runtime does not follow the registry.
+
+**`onchain_anchor` fails because the RPC is not on chain 14**
+
+The anchor RPC (`anchorRpcUrl`) must be a Flare mainnet RPC.
+
+**`receipt_matches_payment` fails**
+
+The `tip_tx_hash` in the bundle differs from `expectedTransactionHash`, or the
+bundle records none. The receipt does not record that payment.
+
+**ProofRails request fails on a redirect**
+
+`ProofRailsClient` refuses redirects so that `X-API-Key` is not sent to another
+origin. Check the configured base URL.
 
 ## Getting help
 

@@ -46,6 +46,12 @@ is the project's own assessment; no independent firm has reviewed it.
 | 23 | Denial of service against the agent | Out of scope | |
 | 24 | Approval request flooding | Mitigated | Design |
 | 25 | Dependency supply chain | Mitigated | Design |
+| 26 | Smart Account instruction runs unchecked calls | Prevented by default; Mitigated when enabled | Test |
+| 27 | Core Vault payment minting to an unchecked recipient | Prevented | Test |
+| 28 | Redirect carries a payment or credential to another host | Prevented | Test |
+| 29 | Forged or substituted ProofRails evidence | Mitigated | Test |
+| 30 | Terminal control sequences in owner output | Mitigated | Test |
+| 31 | Agent edits its own policy or store | Mitigated | Test |
 
 ## Details
 
@@ -83,11 +89,19 @@ skill tells the agent to report such content.
 ### 4. Arbitrary calldata
 
 Calldata is decoded against the supplied ABI, Flare protocol ABIs and standard
-interfaces. Undecodable calldata is denied unless `contracts.allowUndecodable`
-is set. Decoded calls are checked against contract and selector, so allowing a
-contract does not allow all of its methods.
+interfaces. A selector the built-in ABI (ERC-20, ERC-4626, Flare protocol)
+defines is decoded only with the built-in fragment; the caller's ABI is used
+only for selectors the runtime does not know. Receivers and owners are found by
+selector, so a colliding fragment cannot rename a call or hide its receiver.
+Undecodable calldata is denied unless `contracts.allowUndecodable` is set.
+Decoded calls are checked against contract and selector, so allowing a contract
+does not allow all of its methods.
 
-Evidence: `tests/policy.test.ts`. Live: a non-allowlisted selector on an
+Amounts must be canonical base-unit integers, and the action hash lowercases
+all `0x` hex, so a second spelling of an open action is refused as the same
+action.
+
+Evidence: `tests/policy.test.ts`, `tests/attack/decode-audit-2026-12.test.ts`. Live: a non-allowlisted selector on an
 allowlisted contract denied on Flare mainnet; an unlisted `undelegateAll` built
 by the Flare MCP server refused on Coston2.
 
@@ -97,8 +111,11 @@ Recipients are checked against `recipients.allow` and `recipients.block`, x402
 recipients against `x402.allowedRecipients`, and XRPL destinations against
 `xrpl.allowedDestinations` and optionally the on-chain Smart Account provider
 list. Recipients encoded in calldata or minting memos (reward claims,
-`depositTo`, FXRP mint recipients) are subject to the same rules. A changed
-recipient changes the action hash and invalidates an approval.
+`depositTo`, FXRP mint recipients, ERC-4626 receivers) are subject to the same
+rules, and the owner of the shares an ERC-4626 `withdraw` or `redeem` spends
+must be this wallet. A redemption payout address must be a valid classic XRPL
+address, read from the raw calldata bytes. A changed recipient changes the
+action hash and invalidates an approval.
 
 Residual: with `recipients.default: allow` and no allowlist, any destination is
 permitted within the spending limits.
@@ -111,17 +128,22 @@ claim to another address refused on Coston2.
 Before signing, the runtime checks network, chain ID, token address, amount,
 recipient, facilitator, validity window, endpoint host and the configured
 maximum. Malformed challenges, including those without EIP-712 domain
-parameters, are rejected before policy evaluation.
+parameters, are rejected before policy evaluation. Policy rules on the URL that
+returned the 402, after any redirects.
 
-Evidence: `tests/x402.test.ts`, each case asserting no signature and no paid
-retry. Tested against local servers only.
+Evidence: `tests/x402.test.ts`, `tests/attack/x402-audit-2026-12.test.ts`, each
+case asserting no signature and no paid retry. Tested against local servers
+only.
 
 ### 7. Replay and duplicate payment
 
-x402 authorizations are stored with their nonce before the request is sent. A
-409, a lost response or a 5xx after signing raises
-`X402ReconciliationRequiredError`. A second request with the same idempotency
-key is refused.
+x402 authorizations are stored with their nonce before the request is sent. Any
+non-2xx answer after signing (3xx included), a lost response, an unreadable
+`PAYMENT-RESPONSE` or an oversize paid response marks the payment `unknown` and
+raises `X402ReconciliationRequiredError`. A second request with the same
+idempotency key is refused. `reconcile` releases an unused authorization only
+when the chain's block time is more than 120 seconds past `validBefore`, and
+reads a released payment once more in case it settled late.
 
 Live: on Flare mainnet, a duplicate request was refused and the payer balance
 did not change. Fault injection over real sockets (TCP reset, truncated body,
@@ -134,6 +156,13 @@ Reservations are atomic (`BEGIN IMMEDIATE` in SQLite, a mutex in memory). Five
 concurrent $30 requests against a $100 cap produce three grants in both stores.
 Eight OS processes on one SQLite file reserved exactly the limit in 20 of 20
 runs.
+
+Spend transitions are guarded in the same atomic step: a record does not leave
+`confirmed`, `failed` or `released` except to `confirmed`, and `reconcile` keeps
+a never-signed reservation younger than `inFlightLeaseMs` (10 minutes) open as
+`in_progress`. An execution whose reservation was released elsewhere stops with
+`RECONCILIATION_REQUIRED` before signing. Evidence:
+`tests/attack/surface-audit-2026-12.test.ts`.
 
 Residual: a custom `Store` that does not implement atomic reservation
 reintroduces the race.
@@ -165,7 +194,11 @@ outside the policy. This is out of scope for the runtime and is the main reason
 to use a remote signer with its own policy in production.
 
 `redact()` removes key material from logs, audit records and tool results.
-Evidence: `tests/wallet.test.ts`.
+Configured RPC and XRPL endpoints are reduced to their origin, and
+`flare_status` reports the RPC origin only, so a provider key in the URL is not
+returned. Development signers, EVM and XRPL, refuse mainnet unless
+`FLARE_AGENT_ALLOW_MAINNET=true`. Evidence: `tests/wallet.test.ts`,
+`tests/attack/surface-audit-2026-12.test.ts`.
 
 ### 13. Approval replay
 
@@ -259,4 +292,73 @@ Runtime dependencies are `viem`, `xrpl`, `zod`, `yaml` and the MCP SDK. The x402
 client and the ZIP reader are implemented in this repository, and persistence
 uses Node's built-in `node:sqlite`. Turnkey packages are optional. CI runs
 `npm audit`, checks that no dependency has install scripts, and regenerates the
-license inventory. Releases are published with npm provenance and an SBOM.
+license inventory. Third-party GitHub Actions are pinned to commit SHAs, and
+checkouts use `persist-credentials: false`. Releases are published with npm
+provenance and an SBOM.
+
+### 26. Smart Account instruction runs unchecked calls
+
+An `0xFE`/`0xFF` memo makes the payer's personal account run arbitrary calls.
+Every such memo is denied unless `smartAccounts.allowInstructions` is true. When
+it is, the full user operation is required, each `executeUserOp` call is
+checked against `contracts` and `recipients`, and the owner approves every
+instruction with the decoded calls shown.
+
+Residual: the calls are not counted against spending limits. The owner's
+approval is the control.
+
+Evidence: `tests/attack/decode-audit-2026-12.test.ts`.
+
+### 27. Core Vault payment minting to an unchecked recipient
+
+FAssets reads a destination tag before the memo, so a tagged payment to the Core
+Vault mints to the tag's registered recipient. A tag to the Core Vault is
+refused, the payment must carry exactly one direct-minting or instruction memo,
+and minting must be known to be open. While the Core Vault address cannot be
+read, every tagged XRPL payment is refused.
+
+Evidence: `tests/attack/decode-audit-2026-12.test.ts`.
+
+### 28. Redirect carries a payment or credential to another host
+
+The paid x402 request goes to the URL that issued the 402 and does not follow
+redirects. Other requests drop caller headers and the body on a cross-origin
+redirect, and a cross-origin 307/308 with a body is refused. The ProofRails
+client and the FCC adapter's unpaid requests refuse redirects. Response bodies
+are capped by `http.maxResponseBytes`.
+
+Evidence: `tests/attack/x402-audit-2026-12.test.ts`,
+`tests/attack/proofrails-audit-2026-12.test.ts`.
+
+### 29. Forged or substituted ProofRails evidence
+
+The anchor contract and chain 14 are pinned, and the registry is only a
+cross-check. A bundle must be signed and its manifest must list every archive
+file. Ambiguous ZIP archives are refused. `bundle_receipt_id` checks the
+receipt id, and `expectedTransactionHash` binds a receipt to a payment.
+
+Residual: the signing key travels in the bundle and is not pinned. Without
+`expectedTransactionHash`, which payment a receipt records is not established.
+
+Evidence: `tests/attack/proofrails-audit-2026-12.test.ts`.
+
+### 30. Terminal control sequences in owner output
+
+The CLI escapes control and bidi characters in everything it prints, log lines
+escape C1 and bidi characters, and MCP text and URL inputs with control or
+invisible formatting characters are refused. Approval requests store the x402
+endpoint in its normalized form.
+
+Evidence: `tests/attack/surface-audit-2026-12.test.ts`.
+
+### 31. Agent edits its own policy or store
+
+An agent that can write the policy file or the store can widen its own grant.
+`flare-agent mcp` warns on stderr when either is inside its working directory;
+`--policy` and `--store` place them elsewhere. The `flare-agent-mcp` entry point
+does not warn.
+
+Residual: the warning does not stop the server. File permissions are the
+owner's responsibility.
+
+Evidence: `tests/attack/surface-audit-2026-12.test.ts`.

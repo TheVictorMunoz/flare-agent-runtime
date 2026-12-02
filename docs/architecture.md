@@ -107,15 +107,25 @@ Each action carries the fields policy needs. `contract_call` carries the decoded
 `signature` and `selector` with the raw `data`, so policy can allow specific
 methods on a contract rather than the whole contract.
 
-Raw calldata is decoded where possible. Calldata that cannot be decoded is
+Raw calldata is decoded where possible. A selector defined by the built-in ABI
+(ERC-20, ERC-4626, Flare protocol contracts) is decoded only with the built-in
+fragment; a caller ABI is used only for other selectors. Receivers
+(`beneficiaries`) and the owners whose holdings a call spends (`owners`) are
+derived from the calldata by selector. Calldata that cannot be decoded is
 marked `undecodable` and denied unless `contracts.allowUndecodable: true`.
+
+Raw ERC-4626 calldata on a vault listed in `contracts.allow` becomes a typed
+vault action, priced with the asset and decimals read from chain. `mint` stays
+a `contract_call`, because its amount is in shares.
 
 ## Action hash
 
 `actions/hash.ts` computes the hash that binds an approval to an action:
 
 - canonical JSON with recursively sorted keys;
-- EVM addresses lowercased;
+- every `0x` hex string lowercased (addresses, calldata, selectors, hashes);
+- amounts with leading zeros or other non-canonical spellings rejected before
+  hashing;
 - bigints as decimal strings;
 - `taskId` and `idempotencyKey` excluded, so relabelling an action does not
   change its hash.
@@ -138,6 +148,14 @@ Both adapters run the same test suite. USD amounts are integer micro-dollars
 Spend record states: `proposed → reserved → submitted → confirmed`, plus
 `failed` and `released`. `reserved`, `submitted` and `confirmed` count against
 limits.
+
+`Store.updateSpendState` returns `false` and writes nothing when a transition is
+not allowed or a guard does not hold. `confirmed`, `failed` and `released` are
+final, except `failed` or `released` to `confirmed` when the chain proves the
+action landed (recorded as `meta.correctedFrom`). `submitted` never returns to
+`reserved`. The wallet marks signing and submission with guarded updates, so an
+execution whose reservation was released elsewhere stops with
+`ReconciliationRequiredError` before it signs or submits.
 
 A reservation is refused when another record with the same action hash and type
 is `reserved` or `submitted`, whatever its idempotency key. x402 payments are
@@ -166,14 +184,20 @@ The x402 client is implemented in `x402/` so that the decision to pay is made by
 policy, not by a fetch wrapper.
 
 ```
-request -> 402 -> decode PAYMENT-REQUIRED -> select option -> structural validation
-        -> normalize to x402_payment -> policy -> balance check
-        -> build EIP-3009 authorization -> store -> sign -> retry request
-        -> decode PAYMENT-RESPONSE -> store settlement -> audit
+request -> (redirects, each checked) -> 402 from URL U
+        -> decode PAYMENT-REQUIRED -> select option -> structural validation
+        -> normalize to x402_payment for U -> policy -> balance check
+        -> build EIP-3009 authorization -> store -> sign
+        -> paid request to U, redirects refused
+        -> decode PAYMENT-RESPONSE -> read body (bounded) -> store settlement -> audit
 ```
 
-The authorization is stored before the signed request is sent, so a lost
-response can be reconciled by nonce.
+The authorization, the signing address and the spend id are stored before the
+signed request is sent, so a lost response can be reconciled by nonce. Policy,
+the stored endpoint and the action hash use U, the URL that returned the 402.
+Any outcome after signing other than a 2xx with a readable `PAYMENT-RESPONSE`
+and a body within `http.maxResponseBytes` sets the payment to `unknown` and
+raises `X402ReconciliationRequiredError`.
 
 The wire format matches `@x402/core` v2: base64 of UTF-8 JSON, the same
 `PaymentPayload` shape (`x402Version`, `accepted`, `payload`, `resource`,
@@ -189,6 +213,11 @@ A write that may have been signed is never marked failed without evidence.
 - A failure before signing releases the reservation.
 - A failure after signing keeps the reservation (`submitted`) and records the
   execution as `needs_reconciliation`.
+- A reservation that never reached the signer is released by `reconcile` only
+  once it is older than `inFlightLeaseMs` (10 minutes by default). Before that
+  it is reported as `in_progress`.
+- x402 authorizations are released only when the timestamp of the block the
+  authorization state was read at is more than 120 seconds past `validBefore`.
 - `runtime.reconcile()` (CLI: `flare-agent reconcile`) checks open records
   against the chain. EVM records are settled from their receipt. XRPL records
   are looked up with the `tx` method over the ledger range recorded at

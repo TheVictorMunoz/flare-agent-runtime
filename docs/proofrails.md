@@ -43,6 +43,10 @@ prompt.
 
 Receipt lookup, artifact download and verification do not need a key.
 
+`ProofRailsClient` refuses HTTP redirects, so `X-API-Key` is never sent to
+another origin, and reads JSON responses up to `maxResponseBytes` (default
+1 MiB).
+
 ## Receipt states
 
 ```
@@ -84,6 +88,11 @@ with the same values returns the original receipt.
 
 ```ts
 const verification = await runtime.verifyEvidence(receiptId);
+
+// Bind the receipt to a known payment:
+const bound = await runtime.verifyEvidence(receiptId, {
+  expectedTransactionHash: '0x…', // the settlement transaction
+});
 ```
 
 The runtime performs each check itself:
@@ -94,36 +103,61 @@ The runtime performs each check itself:
 | `receipt_anchored` | The status is `anchored` |
 | `bundle_downloaded` | The `evidence.zip` was downloaded |
 | `bundle_hash_matches_receipt` | The SHA-256 of the ZIP equals the receipt's `bundle_hash` |
-| `manifest_inventory` | Every file listed in `manifest.json` matches the archive by hash and size |
-| `manifest_signature` | `manifest.sig` verifies against `public_key.pem` (Ed25519) |
-| `onchain_anchor` | An `EvidenceAnchored` event in `flare_txid` committed the same hash |
+| `manifest_inventory` | Every manifest entry has a matching SHA-256 and size, and every archive file other than `manifest.json`, `manifest.sig` and `public_key.pem` is listed |
+| `manifest_signature` | `manifest.sig` verifies against `public_key.pem` (Ed25519). A missing signature or key fails |
+| `bundle_receipt_id` | `manifest.json` and `receipt.json` name the requested receipt |
+| `receipt_matches_payment` | `tip_tx_hash` in the signed bundle equals `expectedTransactionHash`. `skipped` when no hash is given |
+| `onchain_anchor` | An `EvidenceAnchored` event from the pinned contract in `flare_txid`, on chain 14, committed the same hash |
 
-Each check is `pass`, `fail` or `skipped`. `verified` is true only if the
-substantive checks pass; a skipped check does not count as a pass.
+Each check is `pass`, `fail` or `skipped`. `verified` is true only if no check
+fails and `receipt_anchored`, `bundle_hash_matches_receipt`,
+`manifest_inventory`, `manifest_signature` and `onchain_anchor` pass, plus
+`receipt_matches_payment` when `expectedTransactionHash` is given. A skipped
+check does not count as a pass, so an unsigned bundle is never `verified`.
 
 The result includes a `scope` statement:
 
-> A passing result establishes that the served `evidence.zip` hashes to the value
-> the receipt reports, that the manifest inventory matches the archive bytes, that
-> the bundled key signed the manifest, and that the same hash was committed by an
-> `EvidenceAnchored` event on Flare. It does not establish that any statement
-> inside the bundle is true, who controls the signing key, that the payer was
-> authorised, or that the record satisfies any accounting, tax or regulatory
-> requirement.
+> A passing result establishes that the served evidence.zip hashes to the value
+> the receipt reports, that every archive file is listed in the manifest with a
+> matching SHA-256 and size, that the bundled key signed the manifest, and that
+> the same hash was committed by an EvidenceAnchored event from the pinned
+> EvidenceAnchor contract 0x235f83a74fc9D759D648eC533d2c06712F3Ca5EA on Flare
+> mainnet. It does not establish that any statement inside the bundle is true,
+> who controls the signing key, that the payer was authorised, which payment the
+> receipt records, or that the record satisfies any accounting, tax or
+> regulatory requirement.
 
+With `expectedTransactionHash`, the statement adds that the bundle records the
+expected payment transaction and drops "which payment the receipt records".
 Include this qualification when reporting a result to users.
+
+The MCP tool `proofrails_verify` takes only `receiptId`, so it does not bind a
+receipt to a payment. The key that signs the bundle is carried in the bundle and
+is not pinned.
 
 The bundle is downloaded only if `bundle_url` is on the ProofRails API origin
 (scheme, host and port), and redirects are not followed; otherwise
 `bundle_downloaded` fails. The ZIP reader is implemented in
 `src/proofrails/zip.ts`, with limits on size and entry count. Archives that
-exceed them raise `ZipLimitExceededError`.
+exceed them raise `ZipLimitExceededError`. It refuses duplicate entry names, a
+local header name that differs from the central directory name, empty names,
+NUL bytes, absolute paths, drive letters and `..` segments; an archive refused
+this way fails `manifest_inventory`.
 
 ## Contracts
 
-Contract addresses are read at runtime from
-`https://docs.proofrails.com/contracts.json`. The constants in the source are a
-fallback, and the verifier reports which source it used.
+The `EvidenceAnchor` address and chain 14 are pinned in the source
+(`EVIDENCE_ANCHOR_ADDRESS`, `EVIDENCE_ANCHOR_CHAIN_ID`). The anchor RPC is
+`VerifyEvidenceOptions.anchorRpcUrl` or, without it, the public Flare RPC. The
+runtime passes its Flare mainnet RPC as `anchorRpcUrl`. The RPC must report
+`eth_chainId` 14 before any receipt is read, and a reverted anchor transaction
+fails.
+
+`https://docs.proofrails.com/contracts.json` is read only as a cross-check,
+without following redirects, with a 64 KiB cap and a 15 s timeout. If it lists a
+different chain-14 address, `onchain_anchor` fails and the RPC is not called. If
+it cannot be read, the pinned address is used and the check detail says so. The
+registry's `rpc_url` is not used.
 
 Flare mainnet (chain 14), as published:
 
@@ -198,8 +232,8 @@ As stated by ProofRails:
 ## Testing
 
 `tests/live/x402-mainnet.test.ts` pays 0.001 USD₮0 per run and covers the
-complete cycle: payment, receipt polling to `anchored`, and verification of all
-seven checks. `tests/live/proofrails.test.ts` covers health, contract
+complete cycle: payment, receipt polling to `anchored`, and evidence
+verification. `tests/live/proofrails.test.ts` covers health, contract
 resolution and verification of an existing receipt (`PROOFRAILS_RECEIPT_ID`)
 without paying.
 

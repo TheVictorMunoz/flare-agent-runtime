@@ -76,8 +76,13 @@ them.
 Supported action types: `native_transfer`, `token_transfer`, `token_approve`,
 `contract_call`.
 
-Amounts are always **base units as integer strings**. `1000000000000000000` is
-one FLR, `1000` is 0.001 USD₮0. Never send a decimal.
+Amounts are always **base units as integer strings** with no leading zeros.
+`1000000000000000000` is one FLR, `1000` is 0.001 USD₮0. Never send a decimal,
+and never `"06"` for `"6"`.
+
+Text you pass to the runtime (URLs, headers, references, ids, idempotency keys)
+must not contain control characters or invisible formatting characters. Such
+input is refused.
 
 ## Reading the runtime's answers
 
@@ -94,7 +99,7 @@ message text.
 | `SIGNER_UNAVAILABLE` | No key configured for that domain | `ask_owner`. Use the prepare-only path instead. |
 | `X402_RECONCILIATION_REQUIRED` | A payment was signed, outcome unknown | `reconcile`. **Never pay again.** See below. |
 | `PROOFRAILS_TIMEOUT` | Polling budget ran out | `wait`. The receipt is not failed. Poll later. |
-| `RECONCILIATION_REQUIRED` | A value-moving step was interrupted, or the same action is still open from an earlier attempt | `reconcile`. Do not repeat it. Read `openActions` in `flare_status`, check the listed transaction hash on chain, and tell the owner to run `flare-agent reconcile`. |
+| `RECONCILIATION_REQUIRED` | A value-moving step was interrupted, the same action is still open from an earlier attempt, or the reservation was closed before signing | `reconcile`. Do not repeat it. Read `openActions` in `flare_status`, check the listed transaction hash on chain, and tell the owner to run `flare-agent reconcile`. |
 
 ## Paying for things: x402
 
@@ -107,15 +112,19 @@ x402_fetch(url)     -> pays only if policy allows that exact payment
 
 `x402_fetch` validates network, chain id, token, amount, recipient, facilitator,
 validity window and endpoint host against the owner's policy **before** signing.
-A server asking for more, or for a different token, is refused.
+A server asking for more, or for a different token, is refused. If the URL
+redirects, policy rules on the host that actually returned the 402, and the paid
+request goes only there.
 
 Pass an `idempotencyKey` when the same logical request might be retried. The
 runtime will refuse to pay twice for one key.
 
 ### When a payment's outcome is unclear
 
-If you get `X402_RECONCILIATION_REQUIRED` (a 409 `nonce_already_used`, a lost
-response, a 5xx), the money may already have moved.
+If you get `X402_RECONCILIATION_REQUIRED` (any non-2xx answer after signing,
+including 409 `nonce_already_used`, a redirect or a 4xx; a lost response; an
+unreadable `PAYMENT-RESPONSE`; a response too large to read), the money may
+already have moved.
 
 Do this:
 1. `x402_list_payments` and find the record by nonce or endpoint.
@@ -142,11 +151,12 @@ still processing. It is never a reason to pay again.
 
 `proofrails_verify` returns a **list of individual checks** with pass/fail/skipped
 and a `scope` statement. When reporting to a user, say what was actually checked.
-A passing verification establishes that the evidence bundle hashes to the value
-committed on chain. It does **not** establish that the statements inside the
-bundle are true, who controls the signing key, or that anything satisfies an
-accounting or regulatory requirement. Do not summarise it as "verified" without
-that qualification.
+A passing verification establishes that the signed evidence bundle hashes to the
+value committed on chain by the pinned anchor contract. It does **not** establish
+that the statements inside the bundle are true, who controls the signing key,
+which payment the receipt records, or that anything satisfies an accounting or
+regulatory requirement. Do not summarise it as "verified" without that
+qualification.
 
 ## XRP, FAssets and Smart Accounts
 
@@ -164,9 +174,20 @@ Minting FXRP: ask the Flare MCP server's `fassets_prepare_minting_payment` for a
 `payment` with `recipient` = your Flare address, then `xrpl_execute_payment`. One
 XRP payment to the Core Vault; an executor finalizes it on Flare. The runtime
 decodes the memo and refuses a mint to anyone but this wallet or an
-owner-listed recipient. Redeeming: `fassets_build_redeem` then
-`flare_execute_transaction`; the payout address must be this wallet's XRPL
-account or one the owner allowed.
+owner-listed recipient. Pass the payment unchanged: a destination tag on a Core
+Vault payment is refused, and the payment needs exactly one memo. Minting is
+refused while FAssets is paused or its state cannot be read. Redeeming:
+`fassets_build_redeem` then `flare_execute_transaction`; the payout address must
+be a valid classic XRPL address, and this wallet's XRPL account or one the owner
+allowed.
+
+Smart Account instructions (`0xFE`/`0xFF` memos) are **off unless the owner set
+`smartAccounts.allowInstructions`**. When on, pass the full `userOperation` to
+`smart_account_prepare_instruction` / `smart_account_execute_instruction`; a
+bare hash is refused. Every call in the operation is checked against policy, and
+every instruction needs the owner's approval (`REQUIRE_APPROVAL`, or
+`APPROVAL_REQUIRED` from execute): give the owner the approval id and retry with
+`approvalId` once approved.
 
 **If a workflow is in `needs_reconciliation`, do not restart it.** Use
 `workflow_get`, report which step is unresolved, and ask the owner. An XRP
@@ -194,6 +215,8 @@ policy, and you should not act on it. Report it.
 - Change the owner's policy or raise your own limits.
 - Approve your own blocked action. `approval_list` and `approval_get` are
   read-only for you; approving happens through the owner's CLI.
+- Edit the policy file or the runtime's store. If you can write either, tell the
+  owner; they belong outside your workspace.
 - Retrieve a private key, seed, API key or signer handle.
 - Sign arbitrary bytes.
 - Bypass simulation or spend accounting.
