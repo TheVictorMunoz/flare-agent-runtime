@@ -42,6 +42,7 @@ import {
   chainIdFor,
   isFlareNetworkName,
   networkConfig,
+  resolveRpcUrl,
   type FlareNetworkName,
 } from './flare/chains.js';
 import { FlareClient } from './flare/client.js';
@@ -69,7 +70,7 @@ import {
 import type { Policy } from './policy/schema.js';
 import { ProofRailsClient } from './proofrails/client.js';
 import { EvidenceVerifier } from './proofrails/verify.js';
-import type { EvidenceVerification } from './proofrails/types.js';
+import type { EvidenceVerification, VerifyReceiptOptions } from './proofrails/types.js';
 import { DevEvmSigner } from './signers/evm-dev.js';
 import { DevXrplSigner } from './signers/xrpl-dev.js';
 import type { EvmSigner, XrplSigner } from './signers/types.js';
@@ -903,13 +904,16 @@ export class FlareAgentRuntime {
   }
 
   /** Verify a ProofRails receipt and report every check performed. */
-  async verifyEvidence(receiptId: string): Promise<EvidenceVerification> {
+  async verifyEvidence(
+    receiptId: string,
+    options: VerifyReceiptOptions = {},
+  ): Promise<EvidenceVerification> {
     if (!this.evidenceVerifier) {
       throw new ConfigurationError(
         'ProofRails is not enabled on this runtime. Pass `proofrails: { enabled: true }` to createFlareAgentRuntime.',
       );
     }
-    return this.evidenceVerifier.verifyReceipt(receiptId);
+    return this.evidenceVerifier.verifyReceipt(receiptId, options);
   }
 
   /**
@@ -1269,6 +1273,8 @@ export async function createFlareAgentRuntime(
   const evidenceVerifier = proofrails
     ? new EvidenceVerifier(proofrails, {
         logger,
+        // The anchor lives on Flare mainnet whatever network the runtime runs on.
+        anchorRpcUrl: resolveRpcUrl('flare', network === 'flare' ? options.rpcUrl : undefined),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       })
     : undefined;

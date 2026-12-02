@@ -37,6 +37,7 @@ suite('live: ProofRails', () => {
     const anchor = await verifier.resolveAnchorContract();
     expect(anchor.address).toMatch(/^0x[0-9a-fA-F]{40}$/);
     expect(anchor.chainId).toBe(14);
+    expect(anchor.registry.status).toBe('match');
   });
 
   const receiptId = process.env['PROOFRAILS_RECEIPT_ID'];
