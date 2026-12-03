@@ -42,7 +42,7 @@ Version 0.1. Not audited by a third party.
 
 | | |
 |---|---|
-| Automated tests | **900** tests, of which **346** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
+| Automated tests | **933** tests, of which **346** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
 | Flare mainnet | Native transfer, `WNat.deposit()` and ERC-20 transfer signed and confirmed. Owner approval used once and refused after a restart. x402 payment in USD₮0 through the ProofRails facilitator, with the receipt anchored and the evidence bundle verified; duplicate request refused |
 | XRPL mainnet | Payment signed and confirmed on ledger. Over-limit amount, unlisted destination and reused idempotency key refused; cumulative limit enforced against real spend |
 | Coston2 | The same EVM paths as mainnet, plus transactions built by the live Flare MCP server: wrap, unwrap, FDC attestation request, and a Core Vault FXRP mint |
@@ -77,8 +77,10 @@ Requires Node 22.13 or newer, or Node 24. The package is ESM only. See
 [Compatibility](#compatibility).
 
 `viem` currently pins `ws` 8.21.0, which is affected by
-[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Until
-`viem` updates, add an override to the application's `package.json`:
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), so
+`npm audit` reports it after install. The runtime itself depends on a patched
+`ws`, which is the copy the XRPL client loads. To clear the report until `viem`
+updates, add an override to the application's `package.json`:
 
 ```json
 "overrides": { "ws": "8.23.1" }
@@ -117,6 +119,9 @@ directory. Add `.flare-agent/` to `.gitignore`. To change the location, pass
 `store: { kind: 'sqlite', path: 'data/agent.db' }`. With
 `store: { kind: 'memory' }` nothing is written to disk, and cumulative limits
 reset when the process exits.
+
+Run `npx flare-agent` for a summary of the folder and the first commands to
+try, and `npx flare-agent init` to write a starter `agent-policy.yaml`.
 
 Read-only CLI commands (Coston2 by default, no key required):
 

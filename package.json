@@ -1,6 +1,6 @@
 {
   "name": "flare-agent-runtime",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Spending policy for AI agents on Flare, XRPL and x402 paid APIs, enforced in code outside the model.",
   "license": "MIT",
   "repository": {
@@ -74,6 +74,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "viem": "^2.55.11",
+    "ws": "^8.23.1",
     "xrpl": "^5.0.0",
     "yaml": "^2.8.1",
     "zod": "^4.6.7"
@@ -104,6 +105,6 @@
     "wallet-policy"
   ],
   "overrides": {
-    "ws": "8.23.1"
+    "ws": "$ws"
   }
 }
