@@ -9,8 +9,11 @@
  *   FLARE_AGENT_NETWORK   flare | coston2 | songbird | coston (default coston2)
  *   FLARE_AGENT_STORE     SQLite path (default .flare-agent/runtime.db)
  */
-import { createFlareAgentRuntime } from '../dist/runtime.js';
-import { startStdioServer } from '../dist/mcp/server.js';
+import { quietSqliteWarning } from './quiet-sqlite-warning.mjs';
+
+quietSqliteWarning();
+const { createFlareAgentRuntime } = await import('../dist/runtime.js');
+const { startStdioServer } = await import('../dist/mcp/server.js');
 
 const runtime = await createFlareAgentRuntime({
   network: process.env.FLARE_AGENT_NETWORK ?? 'coston2',

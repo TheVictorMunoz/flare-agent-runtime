@@ -8,7 +8,40 @@ Before 1.0, a minor version may change exported APIs. Any change to a default
 that affects what an agent may do without the owner editing the policy is listed
 under **Security defaults**. Read those entries before upgrading.
 
-## [0.1.0] - Unreleased
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- **Welcome screen.** `flare-agent` with no arguments shows the network, whether
+  a policy file and signers are present, and the first commands to run. It makes
+  no network calls.
+- **`flare-agent init`.** Writes a starter `agent-policy.yaml` for `--network`
+  (small limits, contracts denied by default, an approval threshold, expiry in
+  30 days). Refuses to replace an existing file without `--force`.
+- **Readable output on a terminal** for `status`, `ftso`, `balances`, `help` and
+  errors. Piped output and `--json` are unchanged. Colour follows `NO_COLOR`,
+  `FORCE_COLOR` and `TERM=dumb`.
+
+### Fixed
+
+- Explorer links in execution results were redacted to `.../tx/[redacted]`
+  because the transaction hash looks like a private key. An `explorerUrl` of the
+  exact form `https://<host>/tx/0x<64 hex>` is now kept; anything else in that
+  field is still scrubbed.
+- `approvals list` and `approvals show` print the amount in coin units next to
+  the base units, for example `1.5 C2FLR (1500000000000000000 base units of
+  coston2:native)`. Records written by 0.1.0 still show base units only.
+- Node 22's SQLite `ExperimentalWarning` is no longer printed by `flare-agent`
+  and `flare-agent-mcp`. Other warnings still are.
+
+### Dependencies
+
+- `ws` `^8.23.1` added as a direct dependency, so the XRPL client loads a `ws`
+  not affected by GHSA-37g9-w4hg-h9qr. `viem` still pins `ws` 8.21.0 for its
+  own copy, so `npm audit` reports it until `viem` updates; the override in the
+  README clears it.
+
+## [0.1.0] - 2026-12-02
 
 First release.
 

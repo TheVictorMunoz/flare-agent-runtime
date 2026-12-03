@@ -112,7 +112,7 @@ describe('a read-only command works with no policy file', () => {
 
   it('says on stderr that it fell back, so the state is never a surprise', () => {
     const result = run(['policy', 'show']);
-    expect(result.stderr).toMatch(/No \.\/agent-policy\.yaml found/);
+    expect(result.stderr).toMatch(/No \.\/agent-policy\.yaml here, so running read-only/);
     expect(result.stderr).toMatch(/cannot move value/);
   });
 
@@ -121,7 +121,7 @@ describe('a read-only command works with no policy file', () => {
     expect(result.code).toBe(0);
     // The warning must not contaminate parseable output.
     expect(() => JSON.parse(result.stdout)).not.toThrow();
-    expect(result.stdout).not.toMatch(/agent-policy\.yaml found/);
+    expect(result.stdout).not.toMatch(/agent-policy\.yaml here/);
   });
 
   it('uses a testnet, never mainnet, when falling back', () => {

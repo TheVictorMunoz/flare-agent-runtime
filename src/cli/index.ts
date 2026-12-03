@@ -9,8 +9,8 @@
  * interactive prompt inside the agent process.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { NotFoundError, describeError } from '../core/errors.js';
 import { safeStringify } from '../core/json.js';
 import { redact } from '../core/redact.js';
@@ -21,67 +21,19 @@ import { createFlareAgentRuntime, type FlareAgentRuntime } from '../runtime.js';
 import { MEMO_OPCODE } from '../smart-accounts/index.js';
 import { parseUserOperationJson } from '../smart-accounts/user-operation-input.js';
 import { VERSION } from '../version.js';
+import { createStyler, type StyleEnv, type Styler } from './style.js';
 import { terminalSafe } from './terminal.js';
-
-const USAGE = `flare-agent: owner console for the Flare Agent Runtime
-
-Usage:
-  flare-agent <command> [options]
-
-Global options:
-  --policy <path>        Policy file (default: ./agent-policy.yaml)
-  --network <name>       flare | coston2 | songbird | coston (default: coston2)
-  --store <path>         SQLite path (default: .flare-agent/runtime.db)
-  --json                 Machine-readable output only
-  --version              Print the installed version
-
-Commands:
-  status                              Network, signers, addresses, store
-  balances [address]                  Native balance, plus tokens listed with --token
-  ftso <feed>                         Read an FTSO feed, e.g. FLR/USD
-  resolve <name>                      Resolve a Flare protocol contract by registry name
-
-  policy show                         Print the policy currently in force
-
-  simulate --file <action.json>       Simulate an action described in JSON
-  evaluate --file <action.json>       Evaluate an action against policy
-  execute  --file <action.json>       Run the full pipeline for an action
-  reconcile [--in-flight-lease-minutes <n>]
-                                      Settle EVM, XRPL and x402 payments a run left open
-
-  approvals list [--status <s>]       List approval requests
-  approvals show <id>                 Show one approval request in full
-  approvals approve <id>              Grant approval (owner only)
-  approvals reject <id>               Reject approval (owner only)
-
-  x402 inspect <url> [--method M] [--body-file F]
-  x402 fetch   <url> [--method M] [--body-file F] [--reference R] [--idempotency-key K]
-  x402 payments                       Recorded payments and their settlement state
-
-  proofrails receipt <id>             Receipt state
-  proofrails wait <id>                Poll until anchored or failed
-  proofrails verify <id>              Verify evidence and report every check
-
-  smart-account lookup <xrpl-address>
-  smart-account prepare <xrpl-address> --drops <n> --wallet-id <0-255> --executor-fee <uba>
-                       --user-op <file.json> [--opcode 0xFE|0xFF]
-
-  fassets status
-  fassets prepare-mint --lots <n> [--agent <address>]
-  fassets prepare-redeem --lots <n> --to <xrpl-address>
-
-  workflows list [--status <s>]
-  workflows show <id>
-
-  audit [--limit <n>]                 Recent audit records
-  mcp                                 Run the MCP server on stdio
-
-Environment:
-  FLARE_AGENT_EVM_PRIVATE_KEY   development EVM signer (testnet only unless FLARE_AGENT_ALLOW_MAINNET=true)
-  FLARE_AGENT_XRPL_SEED         development XRPL signer
-  FLARE_AGENT_ALLOW_MAINNET     set to "true" to permit development signers on mainnet
-  PROOFRAILS_API_KEY            enables ProofRails write routes
-`;
+import {
+  formatBaseUnits,
+  renderBalances,
+  renderFeed,
+  renderHelp,
+  renderInitDone,
+  renderStatus,
+  renderWelcome,
+  starterPolicy,
+  welcomeContext,
+} from './welcome.js';
 
 interface ParsedArgs {
   command: string[];
@@ -97,7 +49,7 @@ interface ParsedArgs {
  * stdout. `--json` is documented as a global option, so putting it first is the
  * natural thing to do and it silently did the wrong thing.
  */
-const BOOLEAN_FLAGS = new Set(['json', 'help', 'version']);
+const BOOLEAN_FLAGS = new Set(['json', 'help', 'version', 'force']);
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const command: string[] = [];
@@ -168,6 +120,21 @@ function readJsonFile(path: string): unknown {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+/**
+ * `1.5 FLR (1500000000000000000 base units of coston2:native)` when the record
+ * carries decimals, base units alone for records written before 0.1.1.
+ */
+export function approvalAmount(
+  summary: Record<string, unknown>,
+  field: (value: unknown) => string,
+): string {
+  const baseUnits = `${field(summary['amount'])} base units of ${field(summary['asset'])}`;
+  const readable = formatBaseUnits(summary['amount'], summary['decimals']);
+  if (readable === null) return baseUnits;
+  const symbol = typeof summary['symbol'] === 'string' ? ` ${field(summary['symbol'])}` : '';
+  return `${readable}${symbol} (${baseUnits})`;
+}
+
 /** Human-readable rendering of an approval request. */
 function renderApproval(record: {
   id: string;
@@ -188,7 +155,7 @@ function renderApproval(record: {
     `  status        ${field(record.status)}`,
     `  action        ${field(record.actionType)}`,
     `  network       ${field(summary['network'])}`,
-    `  amount        ${field(summary['amount'])} base units of ${field(summary['asset'])}`,
+    `  amount        ${approvalAmount(summary, field)}`,
     `  USD value     ${summary['usdValue'] === null ? 'unpriced' : `$${field(summary['usdValue'])}`}`,
     `  destination   ${field(summary['destination'])}`,
     `  contract      ${field(summary['contract'])}`,
@@ -258,11 +225,12 @@ function resolvePolicySource(
   if (existsSync(defaultPath) || !READ_ONLY_COMMANDS.has(command)) return defaultPath;
 
   if (!quiet) {
-    printError(
-      `No ${defaultPath} found; continuing with a read-only policy because ${command} cannot move value.
-` +
-        `Commands that can spend require a policy file, or --policy <path>.
-`,
+    const style = createStyler(stderrStyleEnv());
+    // Built from constants and a command name on the read-only allowlist, so
+    // it is styled directly; printError would escape the colour codes.
+    process.stderr.write(
+      `\n  ${style.muted(`No ${defaultPath} here, so running read-only: ${command} cannot move value.`)}` +
+        `\n  ${style.muted('Commands that can spend need a policy: flare-agent init, or --policy <path>.')}\n`,
     );
   }
   return defaultDryRunPolicy(network);
@@ -304,6 +272,38 @@ function reconcileOptions(flags: ParsedArgs['flags']): { inFlightLeaseMs?: numbe
   return { inFlightLeaseMs: Number(raw) * 60_000 };
 }
 
+function stderrStyleEnv(): StyleEnv {
+  return {
+    isTTY: Boolean(process.stderr.isTTY),
+    columns: process.stderr.columns,
+    env: process.env,
+    platform: process.platform,
+  };
+}
+
+/** Readable output only on a terminal; pipes and `--json` keep the JSON. */
+function prettyOutput(json: boolean): Styler | null {
+  return !json && process.stdout.isTTY ? createStyler() : null;
+}
+
+/**
+ * `flare-agent init`: write a starter policy. Refuses to replace an existing
+ * file unless `--force` is given, because that file is the owner's grant.
+ */
+function runInit(flags: ParsedArgs['flags'], json: boolean): number {
+  const networkFlag = flagString(flags, 'network') ?? 'coston2';
+  if (!isFlareNetworkName(networkFlag)) throw new Error(`Unknown network ${networkFlag}`);
+  const path = flagString(flags, 'policy') ?? './agent-policy.yaml';
+  if (existsSync(path) && flags['force'] !== true) {
+    throw new Error(`${path} already exists. Pass --force to replace it.`);
+  }
+  mkdirSync(dirname(resolve(path)), { recursive: true });
+  writeFileSync(path, starterPolicy(networkFlag), { encoding: 'utf8' });
+  if (json) print({ written: path, network: networkFlag }, true);
+  else process.stdout.write(`${renderInitDone(createStyler(), path, networkFlag)}\n`);
+  return 0;
+}
+
 async function withRuntime<T>(
   flags: ParsedArgs['flags'],
   command: string,
@@ -343,16 +343,36 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
-  if (!head || head === 'help' || flags['help']) {
-    process.stdout.write(USAGE);
+  if (head === 'help' || flags['help']) {
+    process.stdout.write(`${renderHelp(createStyler(), VERSION)}\n`);
     return 0;
   }
 
+  if (!head) {
+    const policyPath = flagString(flags, 'policy') ?? './agent-policy.yaml';
+    const network = flagString(flags, 'network') ?? 'coston2';
+    const context = welcomeContext(VERSION, network, policyPath, existsSync(policyPath));
+    process.stdout.write(`${renderWelcome(createStyler(), context)}\n`);
+    return 0;
+  }
+
+  const pretty = prettyOutput(json);
+
   try {
     switch (head) {
-      case 'status':
-        print(await withRuntime(flags, head, (runtime) => runtime.status()), true);
+      case 'init':
+        return runInit(flags, json);
+
+      case 'status': {
+        const status = await withRuntime(flags, head, (runtime) => runtime.status());
+        if (pretty) {
+          const store = flagString(flags, 'store') ?? '.flare-agent/runtime.db';
+          process.stdout.write(`${renderStatus(pretty, redact(status), store)}\n`);
+        } else {
+          print(status, true);
+        }
         return 0;
+      }
 
       case 'reconcile':
         print(
@@ -380,14 +400,21 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             : [];
           return { address, native, tokens };
         });
-        print(result, true);
+        if (pretty) process.stdout.write(`${renderBalances(pretty, redact(result))}\n`);
+        else print(result, true);
         return 0;
       }
 
       case 'ftso': {
         const feed = rest[0];
         if (!feed) throw new Error('Usage: flare-agent ftso <feed>, e.g. FLR/USD');
-        print(await withRuntime(flags, head, (runtime) => runtime.flare.ftso.getFeed(feed)), true);
+        const value = await withRuntime(flags, head, (runtime) => runtime.flare.ftso.getFeed(feed));
+        if (pretty) {
+          const shown = redact(value) as unknown as Record<string, unknown>;
+          process.stdout.write(`${renderFeed(pretty, shown)}\n`);
+        } else {
+          print(value, true);
+        }
         return 0;
       }
 
@@ -692,12 +719,27 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
 
       default:
-        printError(`Unknown command: ${terminalSafe(head)}\n\n${USAGE}`);
+        printError(
+          `Unknown command: ${terminalSafe(head)}\nRun flare-agent help for the full list.\n`,
+        );
         return 1;
     }
   } catch (error) {
-    const described = describeError(error);
-    printError(`${safeStringify(redact(described), 2) ?? 'null'}\n`);
+    const described = redact(describeError(error));
+    if (!json && process.stderr.isTTY) {
+      // On a terminal: one readable line, plus the code when it carries one.
+      // The text is escaped first and only then coloured.
+      const style = createStyler(stderrStyleEnv());
+      const code = typeof described['code'] === 'string' ? described['code'] : 'UNKNOWN';
+      const message = terminalSafe(String(described['message'] ?? 'Unknown error'));
+      process.stderr.write(
+        `\n  ${style.red(style.rich ? '✗' : 'x')} ${message}` +
+          `${code === 'UNKNOWN' ? '' : `  ${style.muted(terminalSafe(code))}`}\n` +
+          `  ${style.muted('Details with --json. All commands: flare-agent help')}\n\n`,
+      );
+    } else {
+      printError(`${safeStringify(described, 2) ?? 'null'}\n`);
+    }
     return 1;
   }
 }

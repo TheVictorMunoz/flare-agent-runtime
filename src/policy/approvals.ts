@@ -33,6 +33,10 @@ export interface ApprovalSummaryFields {
   network?: string;
   amount?: string;
   asset?: string;
+  /** Decimals of `asset`, so the owner sees `1.5 FLR` rather than base units. */
+  decimals?: number;
+  /** Symbol of `asset`, display only. */
+  symbol?: string;
   destination?: string;
   contract?: string;
   functionName?: string;
@@ -73,6 +77,8 @@ export function summarizeAction(
     usdValue: evaluation.usdAmount,
     amount: evaluation.assetAmount,
     asset: evaluation.assetKey,
+    ...(evaluation.assetDecimals !== undefined ? { decimals: evaluation.assetDecimals } : {}),
+    ...(evaluation.assetSymbol !== undefined ? { symbol: evaluation.assetSymbol } : {}),
   };
 
   switch (action.type) {

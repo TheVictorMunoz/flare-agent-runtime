@@ -125,6 +125,10 @@ export interface Evaluation {
   assetKey: string;
   /** Base units moved, for the ledger. */
   assetAmount: string;
+  /** Decimals of the moved asset, when known. Used to show the owner a readable amount. */
+  assetDecimals?: number;
+  /** Symbol of the moved asset, when known. Display only; policy matches on `assetKey`. */
+  assetSymbol?: string;
   /** USD value, or null when no price could be resolved. */
   usdAmount: string | null;
   /** Cumulative windows the caller must reserve against. */
@@ -383,6 +387,8 @@ export class PolicyEngine {
       riskClass: riskClassOf(action),
       assetKey: value.assetKey,
       assetAmount: value.amount,
+      ...(value.decimals !== undefined ? { assetDecimals: value.decimals } : {}),
+      ...(value.symbol !== undefined ? { assetSymbol: value.symbol } : {}),
       usdAmount,
       windows,
       assetWindows,

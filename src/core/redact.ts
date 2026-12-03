@@ -220,6 +220,16 @@ const PUBLIC_HEX32_KEYS = new Set(
 );
 const EXACT_HEX32 = /^0x[0-9a-fA-F]{64}$/;
 
+/**
+ * Explorer links the runtime builds for a confirmed transaction:
+ * `https://<host>/tx/0x<64 hex>`. The hash in the path is public, and before
+ * 0.1.1 the 0x+64-hex rule turned every link into `.../tx/[redacted]`. Only
+ * this exact shape under an explorer key is kept; anything else in the field
+ * is scrubbed as usual.
+ */
+const EXPLORER_KEYS = new Set(['explorerurl', 'explorertxurl']);
+const EXPLORER_TX_URL = /^https:\/\/[a-z0-9.-]+(?::\d+)?\/tx\/0x[0-9a-fA-F]{64}$/;
+
 /** True when a key name looks like it holds a secret. */
 export function isSecretKey(key: string): boolean {
   return SECRET_KEY_PATTERN.test(key);
@@ -242,11 +252,12 @@ export function redact<T>(value: T, depth = 0): T {
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const lower = key.toLowerCase();
     out[key] = isSecretKey(key)
       ? REDACTED
       : typeof entry === 'string' &&
-          PUBLIC_HEX32_KEYS.has(key.toLowerCase()) &&
-          EXACT_HEX32.test(entry)
+          ((PUBLIC_HEX32_KEYS.has(lower) && EXACT_HEX32.test(entry)) ||
+            (EXPLORER_KEYS.has(lower) && EXPLORER_TX_URL.test(entry)))
         ? entry
         : redact(entry, depth + 1);
   }
