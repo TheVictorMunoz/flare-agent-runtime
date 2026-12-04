@@ -7,14 +7,16 @@
  * tests: a REQUIRE_APPROVAL decision must produce zero signature calls.
  */
 
+import { encodeAbiParameters } from 'viem';
 import { AuditLog } from '../src/core/audit.js';
 import { FixedClock } from '../src/core/clock.js';
 import { silentLogger } from '../src/core/logger.js';
-import type { Address, Hex } from '../src/core/types.js';
+import type { Address, FlareNetworkName, Hex } from '../src/core/types.js';
 import { MemoryStore } from '../src/persistence/memory.js';
 import type { Store } from '../src/persistence/types.js';
 import { ApprovalManager } from '../src/policy/approvals.js';
 import { PolicyEngine } from '../src/policy/engine.js';
+import type { PreconditionReader } from '../src/policy/preconditions.js';
 import { parsePolicy, type PolicyInput } from '../src/policy/schema.js';
 import {
   StaticPriceResolver,
@@ -90,6 +92,29 @@ export class RecordingXrplSigner implements XrplSigner {
   }
 }
 
+/** ABI-encoded `true` and `false`, as a view function returns them. */
+export const ABI_TRUE: Hex = encodeAbiParameters([{ type: 'bool' }], [true]);
+export const ABI_FALSE: Hex = encodeAbiParameters([{ type: 'bool' }], [false]);
+
+/**
+ * A chain that answers precondition reads from a script and records each one.
+ * `answer` applies to every contract not named in `answers`; an Error is thrown.
+ */
+export class ScriptedChainReader implements PreconditionReader {
+  readonly calls: { to: Address; data: Hex }[] = [];
+  readonly answers = new Map<string, Hex | Error>();
+  answer: Hex | Error = ABI_TRUE;
+
+  constructor(readonly network: FlareNetworkName = 'coston2') {}
+
+  async call(request: { to: Address; data: Hex }): Promise<Hex> {
+    this.calls.push(request);
+    const answer = this.answers.get(request.to.toLowerCase()) ?? this.answer;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }
+}
+
 export interface Harness {
   wallet: AgentWallet;
   engine: PolicyEngine;
@@ -119,6 +144,7 @@ export function buildHarness(
     withEvmSigner?: boolean;
     withXrplSigner?: boolean;
     maxOutstandingSignedGrants?: number;
+    preconditionReader?: PreconditionReader;
   } = {},
 ): Harness {
   const clock = new FixedClock(options.startMs ?? Date.parse('2026-08-10T12:00:00Z'));
@@ -130,7 +156,7 @@ export function buildHarness(
       new StaticPriceResolver(options.prices ?? DEFAULT_PRICES),
       new NullPriceResolver(),
     ]);
-  const engine = new PolicyEngine(policy, resolver, clock);
+  const engine = new PolicyEngine(policy, resolver, clock, options.preconditionReader);
   const approvals = new ApprovalManager(store, clock, policy.approval.expiryMinutes);
   const audit = new AuditLog(store, clock, silentLogger);
   const evmSigner = new RecordingEvmSigner();

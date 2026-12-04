@@ -8,6 +8,23 @@ Before 1.0, a minor version may change exported APIs. Any change to a default
 that affects what an agent may do without the owner editing the policy is listed
 under **Security defaults**. Read those entries before upgrading.
 
+## [Unreleased]
+
+### Added
+
+- **On-chain preconditions.** `preconditions` in the policy names view functions
+  that must return `true` before any value-moving action is allowed, for
+  example `isVerified(string)` on a verification contract. The engine reads them
+  itself through a `PreconditionReader` on every evaluation, with no cache and no
+  evaluation-context field a caller could fill. A `false`, a failed read or a
+  return that is not exactly one ABI-encoded `bool` denies the action. A
+  precondition for a network other than the runtime's stops the runtime at
+  startup. The runtime reads with a plain `eth_call`, so an EIP-3668
+  `OffchainLookup` revert counts as a failed read and is not followed.
+  `PolicyEngine` takes the reader as an optional fourth constructor argument;
+  `PreconditionReader` is exported, and `effectiveLimits()` lists the
+  preconditions. A policy without `preconditions` behaves as before.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

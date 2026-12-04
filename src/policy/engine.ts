@@ -1,10 +1,11 @@
 /**
  * The policy engine.
  *
- * Deterministic, synchronous in its decision logic, and completely independent
- * of any language model. It reads a normalized action and the owner's policy and
- * returns exactly one of ALLOW, DENY or REQUIRE_APPROVAL, plus the spend windows
- * the caller must reserve against before signing.
+ * Deterministic in its decision logic and completely independent of any
+ * language model. It reads a normalized action and the owner's policy, plus
+ * what its injected price resolver and precondition reader return, and
+ * returns exactly one of ALLOW, DENY or REQUIRE_APPROVAL, plus the spend
+ * windows the caller must reserve against before signing.
  *
  * The engine never signs, never broadcasts and never mutates policy.
  */
@@ -28,6 +29,12 @@ import type { SpendLimitWindow } from '../persistence/types.js';
 import { usdToMicros } from '../persistence/accounting.js';
 import { networkConfig } from '../flare/chains.js';
 import { decodeDirectMintingMemo } from '../fassets/direct-minting.js';
+import {
+  checkPrecondition,
+  compilePreconditions,
+  type CompiledPrecondition,
+  type PreconditionReader,
+} from './preconditions.js';
 import { assetKeyFor, type PriceResolver } from './price.js';
 import type { Policy } from './schema.js';
 
@@ -301,11 +308,21 @@ export function valueOf(action: AgentAction): ValueSummary {
 }
 
 export class PolicyEngine {
+  private readonly preconditions: readonly CompiledPrecondition[];
+
+  /**
+   * `preconditionReader` is required when the policy has `preconditions`, and
+   * must read the network they name. Either mismatch throws here, so a
+   * runtime that cannot check a precondition does not start.
+   */
   constructor(
     private readonly policy: Policy,
     private readonly priceResolver: PriceResolver,
     private readonly clock: Clock,
-  ) {}
+    private readonly preconditionReader?: PreconditionReader,
+  ) {
+    this.preconditions = compilePreconditions(policy, preconditionReader);
+  }
 
   get currentPolicy(): Policy {
     return this.policy;
@@ -326,6 +343,7 @@ export class PolicyEngine {
         block: this.policy.contracts.block,
       },
       rateLimits: this.policy.rateLimits,
+      preconditions: this.policy.preconditions,
       gas: this.policy.gas,
       x402: this.policy.x402,
       xrpl: this.policy.xrpl,
@@ -355,6 +373,7 @@ export class PolicyEngine {
     this.checkCoreVaultPayment(action, context, reasons);
     this.checkSmartAccountInstructions(action, context, reasons, approvalReasons);
     this.checkFcc(action, reasons);
+    await this.checkPreconditions(action, reasons);
 
     const usdAmount = await this.resolvePrice(action, value);
     const nativeAmount = value.nativeValue ?? '0';
@@ -1222,6 +1241,27 @@ export class PolicyEngine {
       !matchesDomain(action.domainName, rules.allowedDomains)
     ) {
       reasons.push(`FCC endpoint host ${action.domainName} is not in fcc.allowedDomains`);
+    }
+  }
+
+  /**
+   * Read every precondition, for every value-moving action, on every call.
+   * Nothing is cached: an approval granted while a precondition held is
+   * evaluated again when it is used, and denied if the condition has lapsed.
+   */
+  private async checkPreconditions(action: AgentAction, reasons: string[]): Promise<void> {
+    if (this.preconditions.length === 0 || !movesValue(action)) return;
+    const reader = this.preconditionReader;
+    if (reader === undefined) {
+      // The constructor refuses this state; deny rather than rely on that alone.
+      reasons.push('preconditions are configured but no chain reader is available');
+      return;
+    }
+    const results = await Promise.all(
+      this.preconditions.map((precondition) => checkPrecondition(precondition, reader)),
+    );
+    for (const reason of results) {
+      if (reason !== undefined) reasons.push(reason);
     }
   }
 

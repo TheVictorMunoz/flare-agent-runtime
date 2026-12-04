@@ -114,6 +114,8 @@ production.
 | Redemption payout string that is not a valid classic XRPL address | Denied |
 | Policy file invalid or contains an unknown key | The runtime does not start |
 | Registry name in the policy does not resolve | The runtime does not start |
+| A precondition returns `false`, cannot be read, or returns anything but one `bool` | Every value-moving action is denied |
+| A precondition names a network other than the runtime's | The runtime does not start |
 
 ## Smart Account instructions
 
@@ -318,8 +320,8 @@ not configured has no price, and a USD limit on it denies the action.
   the Turnkey adapter, with its own policy for any material balance.
 - **A compromised custody provider.** The runtime constrains what is signed,
   not who controls the key.
-- **A malicious RPC endpoint.** Simulations and balance reads come from the
-  configured endpoint.
+- **A malicious RPC endpoint.** Simulations, balance reads and precondition
+  readings come from the configured endpoint.
 - **Value moved by Smart Account instructions.** Calls in an allowed instruction
   are checked against allowlists and approved by the owner, but their value is
   not counted against spending limits.

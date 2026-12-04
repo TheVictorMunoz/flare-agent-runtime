@@ -67,6 +67,7 @@ import {
   type SimulationSummary,
 } from './policy/engine.js';
 import { loadPolicy, type PolicySource } from './policy/load.js';
+import type { PreconditionReader } from './policy/preconditions.js';
 import { resolveRegistryRules } from './policy/registry-rules.js';
 import {
   ChainedPriceResolver,
@@ -1426,7 +1427,16 @@ export async function createFlareAgentRuntime(
     mintingTagManager: () => fassets.mintingTagManagerAddress(),
   });
 
-  const engine = new PolicyEngine(effectivePolicy, priceResolver, clock);
+  // `preconditions` are read on this runtime's network, on every evaluation of
+  // an action that moves value. A raw `eth_call`, not `publicClient.call`, so an
+  // EIP-3668 OffchainLookup revert from the contract is a failed read and never
+  // makes the runtime fetch a URL the contract names.
+  const preconditionReader: PreconditionReader = {
+    network,
+    call: ({ to, data }) =>
+      flare.publicClient.request({ method: 'eth_call', params: [{ to, data }, 'latest'] }),
+  };
+  const engine = new PolicyEngine(effectivePolicy, priceResolver, clock, preconditionReader);
   const audit = new AuditLog(store, clock, logger);
   const approvalManager = new ApprovalManager(store, clock, policy.approval.expiryMinutes);
 
