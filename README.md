@@ -42,7 +42,7 @@ Version 0.1. Not audited by a third party.
 
 | | |
 |---|---|
-| Automated tests | **933** tests, of which **346** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
+| Automated tests | **980** tests, of which **373** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
 | Flare mainnet | Native transfer, `WNat.deposit()` and ERC-20 transfer signed and confirmed. Owner approval used once and refused after a restart. x402 payment in USD₮0 through the ProofRails facilitator, with the receipt anchored and the evidence bundle verified; duplicate request refused |
 | XRPL mainnet | Payment signed and confirmed on ledger. Over-limit amount, unlisted destination and reused idempotency key refused; cumulative limit enforced against real spend |
 | Coston2 | The same EVM paths as mainnet, plus transactions built by the live Flare MCP server: wrap, unwrap, FDC attestation request, and a Core Vault FXRP mint |
@@ -259,6 +259,38 @@ works on Coston2 and mainnet. A list of names resolves to the first one present.
 `MintingTagManager` resolves through the FXRP AssetManager. A name that does not
 resolve stops the runtime at startup. Contracts outside the registry are listed
 with `address:`.
+
+### Preconditions
+
+A precondition makes the whole grant depend on contract state. The owner names a
+view function that returns a `bool`. While it returns anything but `true`, or
+cannot be read, policy denies every action that moves value: transfers,
+approvals, contract calls, vault and FAssets operations, Smart Account calls,
+XRPL payments, x402 payments and paid FCC calls. Free reads, unpaid FCC calls
+and tools registered without a value-moving risk class are not gated.
+
+```yaml
+preconditions:
+  - description: unit KP-0001 verified
+    network: coston2              # must be the runtime's network
+    contract: "0x…"
+    method: isVerified(string)    # canonical signature, returns bool
+    args: ["KP-0001"]
+```
+
+The engine reads every precondition itself, with a plain `eth_call` at the
+latest block of the configured RPC endpoint, on every evaluation. Nothing is
+cached, so an approval granted while a condition held is refused once it has
+lapsed. The arguments are fixed in the policy; the agent supplies none. A
+precondition for a network other than the runtime's stops the runtime at
+startup. The reading is only as reliable as the endpoint, like every other read.
+
+Preconditions are not scoped to a recipient or an asset, because a scope that
+missed a transfer nested in calldata or in a Smart Account instruction would be
+a way around it. An agent that has to pay before the condition can hold, for
+example for the check itself, needs its own policy. The agent must not be able
+to change the state a precondition reads, so keep that contract off
+`contracts.allow`.
 
 To print the policy in force:
 
@@ -667,7 +699,7 @@ resolves the step.
 | Control | Implementation |
 |---|---|
 | No direct route from the model to a signer | Signers are private fields; signing requires a grant issued by the wallet |
-| Policy outside the model | Deterministic engine; no model in the decision path |
+| Policy outside the model | Deterministic rules over the action, prices and preconditions; no model in the decision path |
 | Approvals bound to actions | The action hash covers amount, recipient, calldata, token, network, facilitator and endpoint |
 | Approval is owner-only | Not exposed over MCP; CLI only |
 | Limits persist across restarts | SQLite store, reservations under `BEGIN IMMEDIATE` |
@@ -754,6 +786,11 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 - **MCP text inputs refuse control and invisible formatting characters**,
   including emoji variation selectors (U+FE00 to U+FE0F), because they can hide
   text from the owner's terminal. Use plain text in references and task ids.
+- **A precondition is read when an action is evaluated, not when it settles.**
+  A condition that lapses after the read is not caught for an action already
+  authorized: an EVM transaction waiting for inclusion, a signed x402
+  authorization the facilitator can settle until `validBefore`, or a signed
+  transaction that `reconcile` broadcasts again.
 - **No FDC proof generation.** Attestation requests and proofs come from the
   Flare MCP server or the caller.
 - **`node:sqlite` is marked experimental in Node.** If it cannot be loaded, the

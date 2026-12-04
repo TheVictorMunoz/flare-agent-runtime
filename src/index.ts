@@ -51,6 +51,7 @@ export { policySchema, parsePolicy } from './policy/schema.js';
 export type { Policy, PolicyInput } from './policy/schema.js';
 export { loadPolicy, defaultDryRunPolicy } from './policy/load.js';
 export type { PolicySource } from './policy/load.js';
+export type { PreconditionReader } from './policy/preconditions.js';
 export { ApprovalManager, summarizeAction } from './policy/approvals.js';
 export {
   NullPriceResolver,

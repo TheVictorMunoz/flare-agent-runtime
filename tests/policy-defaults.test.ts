@@ -12,10 +12,9 @@
 import { describe, expect, it } from 'vitest';
 import { parsePolicy, policySchema } from '../src/policy/schema.js';
 
-// Object-valued sections only; `networks` and `rateLimits` are arrays.
-const SECTIONS = Object.keys(policySchema.shape).filter(
-  (key) => key !== 'networks' && key !== 'rateLimits',
-);
+// Object-valued sections only; `networks`, `rateLimits` and `preconditions` are arrays.
+const ARRAY_SECTIONS = new Set(['networks', 'rateLimits', 'preconditions']);
+const SECTIONS = Object.keys(policySchema.shape).filter((key) => !ARRAY_SECTIONS.has(key));
 
 describe('policy section defaults', () => {
   const omitted = parsePolicy({ networks: ['coston2'] });

@@ -266,7 +266,8 @@ record open for reconciliation.
 
 ### 21. Malicious RPC endpoint
 
-Simulations and reads are only as reliable as the configured endpoint.
+Simulations and reads, including precondition readings, are only as reliable
+as the configured endpoint.
 
 ### 22. Chain reorganisation
 
