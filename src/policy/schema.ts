@@ -17,6 +17,7 @@
 
 import { z } from 'zod';
 import { DEFAULT_MAX_RESPONSE_BYTES, MAX_RESPONSE_BYTES_CEILING } from '../core/bounded-body.js';
+import { encodePreconditionCall, PreconditionCallError } from './preconditions.js';
 
 const decimalString = z.string().regex(/^\d+(\.\d+)?$/, 'must be a non-negative decimal string');
 
@@ -106,6 +107,42 @@ const contractRuleSchema = z
     message: 'a contracts.allow rule needs exactly one of `address` or `registry`',
   });
 
+/**
+ * A view function that must return `true` before the agent may move value.
+ * See `preconditions.ts` for how it is read and why it is not scoped.
+ */
+const preconditionSchema = z
+  .object({
+    /** Shown in denial reasons and the audit log. */
+    description: z.string().min(1).optional(),
+    /** The network the contract is read on. Must be the runtime's network. */
+    network: networkName,
+    contract: address,
+    /**
+     * Canonical signature of a view function that returns a single `bool`,
+     * e.g. `isVerified(string)`. Elementary parameter types only.
+     */
+    method: z.string().min(1),
+    /**
+     * Arguments in order, as strings: decimal integers, `true`/`false`, `0x`
+     * hex for addresses and bytes. Fixed by the owner; the agent supplies none.
+     */
+    args: z.array(z.string()).default([]),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    try {
+      encodePreconditionCall(entry.method, entry.args);
+    } catch (error) {
+      const index = error instanceof PreconditionCallError ? error.argumentIndex : undefined;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: index === undefined ? ['method'] : ['args', index],
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
 const rateLimitSchema = z
   .object({
     windowMinutes: z.number().int().positive(),
@@ -175,6 +212,13 @@ export const policySchema = z
       .prefault({ default: 'deny', allow: [], block: [], allowUndecodable: false }),
 
     rateLimits: z.array(rateLimitSchema).default([]),
+
+    /**
+     * On-chain conditions for every value-moving action. Each is read when an
+     * action is evaluated; one that is false or cannot be read denies it.
+     * Empty by default, which adds no condition.
+     */
+    preconditions: z.array(preconditionSchema).default([]),
 
     /**
      * Fee and gas ceilings.
