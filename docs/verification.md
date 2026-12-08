@@ -42,6 +42,13 @@ LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live --
 | `flare-mcp-coston2.test.ts` | Against the live `mcp.flare.network`: `wnat_build_wrap` and `wnat_build_unwrap` output signed and confirmed; a built reward claim to another address and an unlisted `undelegateAll` refused without signing. With `LIVE_FLARE_MCP_MINT=true`: a Core Vault FXRP mint, from the XRPL payment through FDC attestation to FXRP received | 2026-12-01 |
 | `fassets-mint.test.ts` | FXRP mint through the legacy collateral reservation path: reservation, XRPL payment, FXRP received | 2026-10-04 |
 | `smart-account-memo.test.ts` | An `0xFF` user operation built by this runtime, executed through FAssets direct minting | 2026-10-05 |
+| `preconditions-coston2.test.ts` | Policy preconditions read from a real contract, the FXRP AssetManager's ERC-165 `supportsInterface`: a precondition that returns `true` allows a native transfer, one that returns `false` denies it, and one pointed at an address with no code denies it. No signer; evaluation only | 2026-12-08 |
+
+Since Flare upgraded the Coston2 MasterAccountController on 2026-12-03,
+`getXrplProviderWallets()` reverts there with `FunctionNotFound(bytes4)`, so the
+Smart Account case in `coston2.test.ts` fails and Smart Account instructions
+cannot find their XRPL payment address on Coston2. Flare mainnet still returns
+the provider wallet (checked 2026-12-08).
 
 ### XRPL testnet
 
@@ -83,6 +90,7 @@ Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.
 - `0xFE` Smart Account instructions.
 - The XRPL reconciliation of a payment that never reached the ledger.
 - Policy behaviour on Songbird and Coston.
+- Policy preconditions on Flare mainnet (tested live on Coston2 only).
 
 ## Not tested
 
