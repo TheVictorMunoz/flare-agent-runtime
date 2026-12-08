@@ -10,6 +10,8 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-08
+
 ### Added
 
 - **On-chain preconditions.** `preconditions` in the policy names view functions
@@ -271,4 +273,6 @@ Defects found by internal review before this release, and their fixes, are
 recorded in [`docs/reviews/`](docs/reviews). This release has not been audited by
 an independent firm.
 
+[0.1.2]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.2
+[0.1.1]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.1
 [0.1.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.0
