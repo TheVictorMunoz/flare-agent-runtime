@@ -21,6 +21,7 @@ import type { Clock } from '../core/clock.js';
 import { FccInvocationError } from '../core/errors.js';
 import { sha256Hex } from '../core/ids.js';
 import type { Logger } from '../core/logger.js';
+import { trimTrailingSlashes } from '../core/url-policy.js';
 import type { JsonObject } from '../core/types.js';
 import type { FccAction } from '../actions/types.js';
 import type { X402Client, X402FetchInit } from '../x402/client.js';
@@ -99,7 +100,7 @@ export class FccAdapter {
 
   constructor(options: FccAdapterOptions) {
     this.extension = options.extension;
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.baseUrl = trimTrailingSlashes(options.baseUrl);
     this.paid = options.paid === true;
     this.routes = { ...DEFAULT_ROUTES, ...(options.routes ?? {}) };
     this.headers = options.headers ?? {};

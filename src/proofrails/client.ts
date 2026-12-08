@@ -21,6 +21,7 @@ import {
 } from '../core/errors.js';
 import type { Clock } from '../core/clock.js';
 import type { Logger } from '../core/logger.js';
+import { trimTrailingSlashes } from '../core/url-policy.js';
 import type { Store } from '../persistence/types.js';
 import {
   TERMINAL_RECEIPT_STATUSES,
@@ -82,7 +83,7 @@ export class ProofRailsClient {
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: ProofRailsClientOptions) {
-    this.baseUrl = (options.baseUrl ?? PROOFRAILS_DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.baseUrl = trimTrailingSlashes(options.baseUrl ?? PROOFRAILS_DEFAULT_BASE_URL);
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.clock = options.clock;
