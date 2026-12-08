@@ -35,10 +35,10 @@ export class DevXrplSigner implements XrplSigner {
     }
     try {
       this.#wallet = Wallet.fromSeed(options.seed);
-    } catch (error) {
-      throw new ConfigurationError(
-        `Invalid XRPL seed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } catch {
+      // The decoder's message can quote a character of the seed, so it is not
+      // passed on.
+      throw new ConfigurationError('Invalid XRPL seed: it does not decode as an XRPL family seed');
     }
     this.#allowMainnet = options.allowMainnet === true;
   }

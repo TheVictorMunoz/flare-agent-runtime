@@ -381,3 +381,14 @@ export async function guardedFetch(
   );
   return result.response;
 }
+
+/**
+ * Drop trailing slashes from a base URL. A loop rather than `/\/+$/`, which
+ * backtracks quadratically on a long run of slashes followed by another
+ * character (CodeQL js/polynomial-redos).
+ */
+export function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
+  return url.slice(0, end);
+}

@@ -22,6 +22,7 @@
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:crypto';
 import { createPublicClient, decodeEventLog, http, parseAbi, type PublicClient } from 'viem';
 import type { Logger } from '../core/logger.js';
+import { trimTrailingSlashes } from '../core/url-policy.js';
 import type { Address, Hex } from '../core/types.js';
 import { FLARE_NETWORKS } from '../flare/chains.js';
 import type { ProofRailsClient } from './client.js';
@@ -185,7 +186,7 @@ function normalizeHash(value: string | null | undefined): string | undefined {
 export function resolveArtifactUrl(url: string, baseUrl: string): string {
   return /^https?:\/\//i.test(url)
     ? url
-    : new URL(url, `${baseUrl.replace(/\/+$/, '')}/`).toString();
+    : new URL(url, `${trimTrailingSlashes(baseUrl)}/`).toString();
 }
 
 /** True when `url` has the same scheme, host and port as `baseUrl`. */
