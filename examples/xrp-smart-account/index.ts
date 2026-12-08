@@ -41,7 +41,7 @@ async function main(): Promise<void> {
       fXrpBalance: state.fXrp.balance,
       nonce: state.nonce,
       executor: state.executor,
-      providerWallets: state.providerWallets,
+      directMintingAddress: state.directMintingAddress,
     });
 
     console.log('\n--- 2. FAssets state (live Coston2 read) ---');

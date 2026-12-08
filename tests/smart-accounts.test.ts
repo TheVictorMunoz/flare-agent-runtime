@@ -7,7 +7,18 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { keccak256 } from 'viem';
+import {
+  RpcRequestError,
+  createPublicClient,
+  custom,
+  encodeAbiParameters,
+  encodeErrorResult,
+  encodeFunctionResult,
+  keccak256,
+  parseAbi,
+  toFunctionSelector,
+  type AbiFunction,
+} from 'viem';
 import type { XrplPaymentAction } from '../src/actions/types.js';
 import { PolicyDeniedError, SignerUnavailableError } from '../src/core/errors.js';
 import type { Address, Hex } from '../src/core/types.js';
@@ -19,6 +30,7 @@ import {
   userOperationHash,
   type PackedUserOperation,
 } from '../src/smart-accounts/index.js';
+import { MASTER_ACCOUNT_CONTROLLER_ABI } from '../src/smart-accounts/abi.js';
 import { toMemoHex } from '../src/xrpl/client.js';
 import { basePolicy, buildHarness } from './helpers.js';
 
@@ -221,7 +233,7 @@ describe('smart accounts: XRP movement is policed', () => {
     expect(evaluation.reasons.join(' ')).toContain('allowedNetworks');
   });
 
-  it('requires a registered provider wallet when policy demands it', async () => {
+  it('requires the Smart Account destination when policy demands it', async () => {
     const { wallet } = buildHarness(
       xrplPolicy({ allowedDestinations: [], requireSmartAccountDestination: true }),
     );
@@ -230,7 +242,7 @@ describe('smart accounts: XRP movement is policed', () => {
       smartAccountProviderWallets: [PROVIDER_WALLET],
     });
     expect(denied.decision).toBe('DENY');
-    expect(denied.reasons.join(' ')).toContain('registered Smart Account provider wallet');
+    expect(denied.reasons.join(' ')).toContain('is not the Smart Account destination');
 
     const allowed = await wallet.evaluate(xrplPayment(), {
       smartAccountProviderWallets: [PROVIDER_WALLET],
@@ -238,14 +250,16 @@ describe('smart accounts: XRP movement is policed', () => {
     expect(allowed.decision).toBe('ALLOW');
   });
 
-  it('fails closed when the provider wallet list cannot be read', async () => {
+  it('fails closed when the Smart Account destination cannot be read', async () => {
     const { wallet } = buildHarness(
       xrplPolicy({ allowedDestinations: [], requireSmartAccountDestination: true }),
     );
     // No provider list supplied, e.g. the RPC read failed.
     const evaluation = await wallet.evaluate(xrplPayment());
     expect(evaluation.decision).toBe('DENY');
-    expect(evaluation.reasons.join(' ')).toContain('provider wallet list is unavailable');
+    expect(evaluation.reasons.join(' ')).toContain(
+      'Smart Account destination (FAssets direct-minting address) is unavailable',
+    );
   });
 
   it('enforces a cumulative daily XRP limit', async () => {
@@ -428,11 +442,119 @@ describe('smart accounts: memo instructions route through FAssets direct minting
     );
   });
 
+  it('never falls back to a provider wallet when built without a direct-minting reader', async () => {
+    const client = {
+      async readContract({ functionName }: { functionName: string }): Promise<unknown> {
+        if (functionName === 'getPersonalAccount') return PERSONAL;
+        if (functionName === 'getXrplProviderWallets') return [PROVIDER_WALLET];
+        throw new Error(`unexpected read: ${functionName}`);
+      },
+    } as unknown as ConstructorParameters<typeof SmartAccounts>[0];
+    const registry = {
+      async address(): Promise<Address> {
+        return MASTER_ACCOUNT_CONTROLLER;
+      },
+    } as unknown as ConstructorParameters<typeof SmartAccounts>[1];
+    await expect(new SmartAccounts(client, registry).prepareInstruction(options)).rejects.toThrow(
+      /direct-minting address/,
+    );
+  });
+
   it('still honours an explicit destination', async () => {
     const action = await smartAccounts(DIRECT_MINTING_XRPL).prepareInstruction({
       ...options,
       destination: PROVIDER_WALLET,
     });
     expect(action.destination).toBe(PROVIDER_WALLET);
+  });
+});
+
+describe('smart accounts: legacy provider wallets after Flare removed them', () => {
+  const PERSONAL = '0x00000000000000000000000000000000000000aa' as Address;
+  const FUNCTION_NOT_FOUND = encodeErrorResult({
+    abi: parseAbi(['error FunctionNotFound(bytes4 selector)']),
+    errorName: 'FunctionNotFound',
+    args: ['0x3b4f2e1c'],
+  });
+
+  /** A real viem client against a JSON-RPC stub, so errors take viem's real shape. */
+  function smartAccounts(
+    providerReply: { result: Hex } | { error: { code: number; message: string; data?: Hex } },
+  ) {
+    const transport = custom({
+      async request({ method, params }: { method: string; params?: unknown }) {
+        if (method === 'eth_chainId') return '0x72';
+        if (method === 'eth_getCode') return '0x00';
+        if (method !== 'eth_call') throw new Error(`stub has no ${method}`);
+        const data = ((params as [{ data: Hex }])[0].data ?? '').slice(0, 10);
+        const fn = (name: string) =>
+          toFunctionSelector(
+            MASTER_ACCOUNT_CONTROLLER_ABI.find(
+              (item) => 'name' in item && item.name === name,
+            ) as AbiFunction,
+          );
+        if (data === fn('getXrplProviderWallets')) {
+          if ('error' in providerReply) {
+            throw new RpcRequestError({ body: {}, url: 'stub', error: providerReply.error });
+          }
+          return providerReply.result;
+        }
+        if (data === fn('getPersonalAccount'))
+          return encodeAbiParameters([{ type: 'address' }], [PERSONAL]);
+        if (data === fn('getNonce')) return encodeAbiParameters([{ type: 'uint256' }], [0n]);
+        if (data === fn('getExecutor'))
+          return encodeAbiParameters([{ type: 'address' }], [PERSONAL]);
+        if (data === fn('getBalances')) {
+          const item = MASTER_ACCOUNT_CONTROLLER_ABI.find(
+            (entry) =>
+              'name' in entry && entry.name === 'getBalances' && entry.inputs[0]?.type === 'string',
+          ) as AbiFunction;
+          return encodeFunctionResult({
+            abi: [item],
+            functionName: 'getBalances',
+            result: {
+              natBalance: 0n,
+              wNat: { token: PERSONAL, balance: 0n },
+              fXrp: { token: PERSONAL, balance: 0n },
+              vaults: [],
+            },
+          } as never);
+        }
+        throw new Error(`stub has no call ${data}`);
+      },
+    });
+    const client = createPublicClient({ transport });
+    const registry = {
+      async address(): Promise<Address> {
+        return MASTER_ACCOUNT_CONTROLLER;
+      },
+    } as unknown as ConstructorParameters<typeof SmartAccounts>[1];
+    return new SmartAccounts(
+      client as never,
+      registry,
+      async () => 'rDirectMintingAddressxxxxxxxxxxxxx',
+    );
+  }
+
+  it('reads an empty list where getXrplProviderWallets no longer exists', async () => {
+    const accounts = smartAccounts({
+      error: { code: 3, message: 'execution reverted', data: FUNCTION_NOT_FOUND },
+    });
+    expect(await accounts.getProviderWallets()).toEqual([]);
+  });
+
+  it('still throws any other failure', async () => {
+    const accounts = smartAccounts({ error: { code: -32000, message: 'header not found' } });
+    await expect(accounts.getProviderWallets()).rejects.toThrow();
+  });
+
+  it('lookup works without provider wallets and names the direct-minting address', async () => {
+    const accounts = smartAccounts({
+      error: { code: 3, message: 'execution reverted', data: FUNCTION_NOT_FOUND },
+    });
+    const state = await accounts.lookup(USER_XRPL);
+    expect(state.providerWallets).toEqual([]);
+    expect(state.directMintingAddress).toBe('rDirectMintingAddressxxxxxxxxxxxxx');
+    expect(state.personalAccount.toLowerCase()).toBe(PERSONAL);
   });
 });

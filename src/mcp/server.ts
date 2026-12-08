@@ -586,7 +586,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     {
       title: 'Look up a Smart Account',
       description:
-        'Resolve the Flare personal account for an XRPL address and read its balances, nonce, executor and the registered XRPL provider wallets.',
+        'Resolve the Flare personal account for an XRPL address and read its balances, nonce, executor and the XRPL address instructions are paid to (the FAssets direct-minting address).',
       inputSchema: { xrplAccount: safeTextSchema.min(25) },
     },
     async ({ xrplAccount }) => guard(() => runtime.smartAccounts.lookup(xrplAccount)),

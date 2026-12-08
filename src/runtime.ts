@@ -1341,22 +1341,24 @@ export class FlareAgentRuntime {
     return address ?? ('0x0000000000000000000000000000000000000000' as Address);
   }
 
-  /** Supply the registered provider wallet list when an XRPL rule needs it. */
+  /**
+   * Supply the Smart Account destination when an XRPL rule needs it: the
+   * FAssets direct-minting address, the only instruction route Flare supports.
+   * Legacy payment-reference provider wallets are not included.
+   */
   private async smartAccountContext(action: AgentAction): Promise<EvaluationContext> {
     if (action.domain !== 'xrpl') return {};
     if (!this.policy.xrpl.requireSmartAccountDestination) return {};
     try {
-      const wallets = await this.smartAccounts.getProviderWallets();
-      // Memo instructions travel through FAssets direct minting, so its XRPL
-      // address is a Smart Account destination too.
-      const directMinting = await this.fassets.directMintingPaymentAddress().catch(() => undefined);
-      return {
-        smartAccountProviderWallets: directMinting ? [...wallets, directMinting] : wallets,
-      };
+      const directMinting = await this.fassets.directMintingPaymentAddress();
+      return directMinting ? { smartAccountProviderWallets: [directMinting] } : {};
     } catch (error) {
-      this.logger.warn('could not read Smart Account provider wallets; policy will fail closed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.logger.warn(
+        'could not read the FAssets direct-minting address; policy will fail closed',
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
       return {};
     }
   }

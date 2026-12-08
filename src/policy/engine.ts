@@ -82,8 +82,10 @@ export interface SimulationSummary {
 }
 
 export interface EvaluationContext {
-  /** Registered Smart Account XRPL provider wallets, read from chain. Used when
-   * `xrpl.requireSmartAccountDestination` is set. */
+  /** XRPL addresses that count as Smart Account destinations, read from chain:
+   * the FAssets direct-minting address. Used when
+   * `xrpl.requireSmartAccountDestination` is set. (The name predates Flare's
+   * removal of payment-reference provider wallets.) */
   smartAccountProviderWallets?: readonly string[];
   /** Simulation result, when the caller already ran one. */
   simulation?: SimulationSummary;
@@ -777,11 +779,11 @@ export class PolicyEngine {
       const providers = context.smartAccountProviderWallets;
       if (!providers || providers.length === 0) {
         reasons.push(
-          'xrpl.requireSmartAccountDestination is set but the registered provider wallet list is unavailable',
+          'xrpl.requireSmartAccountDestination is set but the Smart Account destination (FAssets direct-minting address) is unavailable',
         );
       } else if (!matchesList(action.destination, providers)) {
         reasons.push(
-          `XRPL destination ${action.destination} is not a registered Smart Account provider wallet`,
+          `XRPL destination ${action.destination} is not the Smart Account destination (FAssets direct-minting address)`,
         );
       }
     }

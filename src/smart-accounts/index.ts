@@ -26,6 +26,8 @@
  */
 
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   decodeAbiParameters,
   decodeFunctionData,
   encodeAbiParameters,
@@ -194,7 +196,17 @@ export interface SmartAccountState {
   vaults: VaultBalance[];
   nonce: string;
   executor: Address;
-  /** XRPL addresses users pay to in order to reach the Smart Account system. */
+  /**
+   * The XRPL address Smart Account instructions are paid to: the FAssets
+   * direct-minting address. `null` when this network has none.
+   */
+  directMintingAddress: string | null;
+  /**
+   * Legacy payment-reference provider wallets. Flare removed them (Coston2 on
+   * 2026-12-03): only direct-minting instructions are supported, so this is
+   * empty wherever `getXrplProviderWallets` no longer exists. Do not pay to
+   * these addresses.
+   */
   providerWallets: string[];
 }
 
@@ -351,15 +363,25 @@ export class SmartAccounts {
     })) as Address;
   }
 
-  /** XRPL addresses that route into the Smart Account system. */
+  /**
+   * Legacy payment-reference provider wallets. Flare supports only
+   * direct-minting instructions now and removed `getXrplProviderWallets`
+   * (Coston2 on 2026-12-03); where it is gone this returns `[]`. Any other
+   * failure is thrown.
+   */
   async getProviderWallets(): Promise<string[]> {
     const address = await this.controllerAddress();
-    const wallets = (await this.client.readContract({
-      address,
-      abi: MASTER_ACCOUNT_CONTROLLER_ABI,
-      functionName: 'getXrplProviderWallets',
-    })) as readonly string[];
-    return [...wallets];
+    try {
+      const wallets = (await this.client.readContract({
+        address,
+        abi: MASTER_ACCOUNT_CONTROLLER_ABI,
+        functionName: 'getXrplProviderWallets',
+      })) as readonly string[];
+      return [...wallets];
+    } catch (error) {
+      if (isFunctionNotFound(error)) return [];
+      throw error;
+    }
   }
 
   /** Reverse lookup: which XRPL address owns this Flare account. */
@@ -379,39 +401,41 @@ export class SmartAccounts {
     const controller = await this.controllerAddress();
     const personalAccount = await this.getPersonalAccount(xrplAccount);
 
-    const [balances, code, nonce, executor, providerWallets] = await Promise.all([
-      this.client.readContract({
-        address: controller,
-        abi: MASTER_ACCOUNT_CONTROLLER_ABI,
-        functionName: 'getBalances',
-        args: [xrplAccount],
-      }) as Promise<{
-        natBalance: bigint;
-        wNat: { token: Address; balance: bigint };
-        fXrp: { token: Address; balance: bigint };
-        vaults: readonly {
-          vaultId: bigint;
-          vaultAddress: Address;
-          vaultType: number;
-          shares: bigint;
-          assets: bigint;
-        }[];
-      }>,
-      this.client.getCode({ address: personalAccount }),
-      this.client.readContract({
-        address: controller,
-        abi: MASTER_ACCOUNT_CONTROLLER_ABI,
-        functionName: 'getNonce',
-        args: [personalAccount],
-      }) as Promise<bigint>,
-      this.client.readContract({
-        address: controller,
-        abi: MASTER_ACCOUNT_CONTROLLER_ABI,
-        functionName: 'getExecutor',
-        args: [personalAccount],
-      }) as Promise<Address>,
-      this.getProviderWallets(),
-    ]);
+    const [balances, code, nonce, executor, providerWallets, directMintingAddress] =
+      await Promise.all([
+        this.client.readContract({
+          address: controller,
+          abi: MASTER_ACCOUNT_CONTROLLER_ABI,
+          functionName: 'getBalances',
+          args: [xrplAccount],
+        }) as Promise<{
+          natBalance: bigint;
+          wNat: { token: Address; balance: bigint };
+          fXrp: { token: Address; balance: bigint };
+          vaults: readonly {
+            vaultId: bigint;
+            vaultAddress: Address;
+            vaultType: number;
+            shares: bigint;
+            assets: bigint;
+          }[];
+        }>,
+        this.client.getCode({ address: personalAccount }),
+        this.client.readContract({
+          address: controller,
+          abi: MASTER_ACCOUNT_CONTROLLER_ABI,
+          functionName: 'getNonce',
+          args: [personalAccount],
+        }) as Promise<bigint>,
+        this.client.readContract({
+          address: controller,
+          abi: MASTER_ACCOUNT_CONTROLLER_ABI,
+          functionName: 'getExecutor',
+          args: [personalAccount],
+        }) as Promise<Address>,
+        this.getProviderWallets(),
+        this.directMintingAddress ? this.directMintingAddress() : Promise.resolve(undefined),
+      ]);
 
     return {
       xrplAccount,
@@ -430,6 +454,7 @@ export class SmartAccounts {
       })),
       nonce: nonce.toString(),
       executor,
+      directMintingAddress: directMintingAddress ?? null,
       providerWallets,
     };
   }
@@ -500,26 +525,17 @@ export class SmartAccounts {
     const personalAccount = await this.getPersonalAccount(options.xrplAccount);
 
     let destination = options.destination;
-    if (!destination && this.directMintingAddress) {
+    if (!destination) {
       // Read from the deployed contracts: an XRPL payment to the AssetManager's
       // direct-minting address with no destination tag and a first memo that
       // is not a 32- or 48-byte minting reference mints FXRP into the sender's
       // personal account, and MemoInstructionsFacet.handleMintedFAssets then
-      // executes the 0xFE/0xFF instruction. A provider wallet is the route for
-      // 32-byte payment-reference instructions, where these memos do nothing.
-      destination = await this.directMintingAddress();
+      // executes the 0xFE/0xFF instruction. It is the only instruction route
+      // Flare supports; a legacy provider wallet would not run these memos.
+      destination = this.directMintingAddress ? await this.directMintingAddress() : undefined;
       if (!destination) {
         throw new NotFoundError(
           'This network has no FAssets direct-minting address, which 0xFE/0xFF memo instructions need',
-        );
-      }
-    }
-    if (!destination) {
-      const wallets = await this.getProviderWallets();
-      destination = wallets[0];
-      if (!destination) {
-        throw new NotFoundError(
-          'MasterAccountController has no registered XRPL provider wallets on this network',
         );
       }
     }
@@ -577,4 +593,16 @@ export class SmartAccounts {
       ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     };
   }
+}
+
+/** `FunctionNotFound(bytes4)`, the diamond's revert for a selector no facet has. */
+const FUNCTION_NOT_FOUND_SELECTOR = '0x5416eb98';
+
+/** True when a read reverted because the diamond no longer has the function. */
+function isFunctionNotFound(error: unknown): boolean {
+  if (!(error instanceof BaseError)) return false;
+  const reverted = error.walk((cause) => cause instanceof ContractFunctionRevertedError);
+  if (!(reverted instanceof ContractFunctionRevertedError)) return false;
+  const selector = reverted.signature ?? reverted.raw?.slice(0, 10);
+  return selector?.toLowerCase() === FUNCTION_NOT_FOUND_SELECTOR;
 }
