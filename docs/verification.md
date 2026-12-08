@@ -44,11 +44,13 @@ LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live --
 | `smart-account-memo.test.ts` | An `0xFF` user operation built by this runtime, executed through FAssets direct minting | 2026-10-05 |
 | `preconditions-coston2.test.ts` | Policy preconditions read from a real contract, the FXRP AssetManager's ERC-165 `supportsInterface`: a precondition that returns `true` allows a native transfer, one that returns `false` denies it, and one pointed at an address with no code denies it. No signer; evaluation only | 2026-12-08 |
 
-Since Flare upgraded the Coston2 MasterAccountController on 2026-12-03,
-`getXrplProviderWallets()` reverts there with `FunctionNotFound(bytes4)`, so the
-Smart Account case in `coston2.test.ts` fails and Smart Account instructions
-cannot find their XRPL payment address on Coston2. Flare mainnet still returns
-the provider wallet (checked 2026-12-08).
+Flare removed payment-reference provider wallets from the Coston2
+MasterAccountController on 2026-12-03 (`getXrplProviderWallets()` reverts with
+`FunctionNotFound(bytes4)`); only direct-minting instructions are supported.
+`coston2.test.ts` checks that `lookup` still works there, reports the
+direct-minting address and an empty provider list, and that
+`xrpl.requireSmartAccountDestination` accepts the direct-minting address and
+refuses the old provider wallet (2026-12-08).
 
 ### XRPL testnet
 

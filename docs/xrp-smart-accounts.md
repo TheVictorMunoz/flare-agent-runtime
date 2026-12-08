@@ -37,10 +37,11 @@ Read from the deployed, verified Coston2 sources (`DirectMintingFacet`,
    typically `executeUserOp(Call[])`.
 
 `prepareInstruction` defaults to the direct-minting address for that reason,
-and refuses a destination tag on a payment to it. Provider wallets
-(`getXrplProviderWallets`) carry the fixed 32-byte payment-reference
-instructions, executed by `executeInstruction`, where an `0xFE`/`0xFF` memo does
-nothing.
+and refuses a destination tag on a payment to it. Direct minting is the only
+instruction route Flare supports: the older 32-byte payment-reference
+instructions paid to "provider wallets" are no longer supported, and Flare
+removed `getXrplProviderWallets` from the Coston2 MasterAccountController on
+2026-12-03. The runtime never pays a provider wallet.
 
 ### Policy for memo instructions
 
@@ -97,17 +98,17 @@ than assuming that.
 | `getNonce(address personalAccount)` | MemoInstructions | Instruction nonce |
 | `getExecutor(address personalAccount)` | MemoInstructions | Configured executor |
 | `isTransactionIdUsed(bytes32)` | MemoInstructions | Replay protection |
-| `getXrplProviderWallets()` | XrplProviderWallets | XRPL addresses users pay to |
+| `getXrplProviderWallets()` | XrplProviderWallets | Legacy; removed on Coston2 2026-12-03. `lookup` reports `[]` where it is gone |
 
 ```bash
 npm run cli -- smart-account lookup rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh
 ```
 
-On Coston2 the registered provider wallet is currently
-`rEyj8nsHLdgt79KJWzXR5BgF7ZbaohbXwq`. Set
+`lookup` returns `directMintingAddress`, the XRPL address instructions are paid
+to (on Coston2, `rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p` as of 2026-12-08). Set
 `xrpl.requireSmartAccountDestination: true` and policy will refuse any XRPL
-destination that is not on the on-chain list. If the list cannot be read, the
-payment is denied.
+destination other than that address, read from chain at evaluation. If it cannot
+be read, the payment is denied.
 
 ### Memo opcodes
 
@@ -329,7 +330,7 @@ xrpl:
   enabled: true
   maxAmountXrp: "100"
   dailyAmountXrp: "250"
-  requireSmartAccountDestination: true    # only registered provider wallets
+  requireSmartAccountDestination: true    # only the FAssets direct-minting address
   allowedNetworks: [testnet]
 
 spending:

@@ -28,6 +28,23 @@ under **Security defaults**. Read those entries before upgrading.
   run with the read-only Coston2 suite: a real contract's `true` allows, its
   `false` denies, and an address with no code denies.
 
+### Security defaults
+
+- **`xrpl.requireSmartAccountDestination` accepts only the FAssets
+  direct-minting address.** Flare supports only direct-minting Smart Account
+  instructions; payment-reference instructions to "provider wallets" are no
+  longer supported (removed on Coston2 on 2026-12-03). Provider wallets are no
+  longer accepted as a destination on any network, so XRP is not sent to an
+  address that no longer runs instructions.
+
+### Fixed
+
+- **Smart Accounts on Coston2.** `lookup` failed there because
+  `getXrplProviderWallets()` now reverts with `FunctionNotFound`. It now returns
+  `providerWallets: []` in that case (any other read failure still throws) and
+  a new `directMintingAddress` field. `prepareInstruction` no longer falls back
+  to a provider wallet when built without a direct-minting reader; it refuses.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

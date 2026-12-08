@@ -288,7 +288,7 @@ export const policySchema = z
         dailyAmountXrp: decimalString.optional(),
         allowedDestinations: z.array(z.string().min(1)).default([]),
         blockedDestinations: z.array(z.string().min(1)).default([]),
-        /** Require the destination to be a registered Smart Account provider wallet. */
+        /** Require the destination to be the Smart Account destination: the FAssets direct-minting address. */
         requireSmartAccountDestination: z.boolean().default(false),
         allowedNetworks: z.array(z.enum(['mainnet', 'testnet', 'devnet'])).default(['testnet']),
         /**
