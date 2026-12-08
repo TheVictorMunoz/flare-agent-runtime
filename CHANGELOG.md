@@ -45,6 +45,16 @@ under **Security defaults**. Read those entries before upgrading.
   a new `directMintingAddress` field. `prepareInstruction` no longer falls back
   to a provider wallet when built without a direct-minting reader; it refuses.
 
+### Dependencies
+
+- `viem` floor raised to `^2.58.10`, which depends on the patched `ws` 8.23.1.
+  A clean install no longer reports
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), so
+  the `ws` override the README suggested is no longer needed.
+- Only `viem` (and its `ox`) moved in the lockfile; other dependencies stay on
+  the versions already tested. `npm audit --omit=dev` reports 0
+  vulnerabilities.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

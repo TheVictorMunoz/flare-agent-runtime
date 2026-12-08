@@ -73,7 +73,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "viem": "^2.55.11",
+    "viem": "^2.58.10",
     "ws": "^8.23.1",
     "xrpl": "^5.0.0",
     "yaml": "^2.8.1",
