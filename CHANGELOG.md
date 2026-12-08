@@ -51,9 +51,9 @@ under **Security defaults**. Read those entries before upgrading.
   A clean install no longer reports
   [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), so
   the `ws` override the README suggested is no longer needed.
-- Lockfile refreshed within the existing ranges (`xrpl` 5.4.0, `yaml` 2.9.1 and
-  dev tooling); `npm audit` reports 0 vulnerabilities, dev dependencies
-  included.
+- Only `viem` (and its `ox`) moved in the lockfile; other dependencies stay on
+  the versions already tested. `npm audit --omit=dev` reports 0
+  vulnerabilities.
 
 ## [0.1.1] - 2026-12-03
 
