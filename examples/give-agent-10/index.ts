@@ -12,11 +12,14 @@
  * The run shows: wallet inspection, discovering a paid resource, receiving 402,
  * the runtime inspecting the payment requirement, policy approving a small
  * payment, the signer authorising it, the result coming back, ProofRails
- * identifiers being captured, an allowed Flare action, and the full evidence
+ * identifiers being captured, an allowed vault method that is still refused
+ * because the demo vault cannot be priced, and the full evidence
  * trail. It then shows the same agent being refused when it tries to exceed the
  * grant.
  *
- * Runs fully mocked by default and spends nothing.
+ * Runs mocked by default, needs no network and spends nothing. Its one chain
+ * read, the vault's `asset()` in steps 9-10, fails closed offline with the same
+ * result.
  *
  *   npm run example:give-agent-10
  */
@@ -189,7 +192,14 @@ async function main(): Promise<void> {
     });
 
     heading('1. The agent inspects the wallet');
-    console.log(await runtime.status());
+    // Local state only. `runtime.status()` would also read the Coston2 block
+    // height, and this example needs no network.
+    console.log({
+      network: 'coston2',
+      evmAddress: await runtime.wallet.evmAddress(),
+      signers: runtime.wallet.signerInfo(),
+      policyAgent: OWNER_POLICY.agent.name,
+    });
 
     heading('2-4. The agent finds a paid resource and the runtime inspects the 402');
     const inspection = await runtime.x402.inspect(ENDPOINT, {
@@ -228,7 +238,14 @@ async function main(): Promise<void> {
         verifierUrl: paid.payment?.verifierUrl,
       });
 
-      heading('9-10. The agent uses the result and performs an allowed Flare action');
+      heading('9-10. The agent uses the result and tries the one allowed vault method');
+      // The contract allowlist passes: this vault and `deposit` are allowed.
+      // The deposit is still refused, because the runtime prices a vault
+      // deposit by reading `asset()` from the vault on chain, and this demo
+      // vault is a placeholder address with no contract. With
+      // spending.perTransactionUsd set, an amount it cannot price is denied
+      // rather than guessed. Against a deployed vault whose asset has a price,
+      // this same deposit is allowed.
       const deposit = runtime.prepare({
         type: 'contract_call',
         network: 'coston2',
@@ -238,10 +255,11 @@ async function main(): Promise<void> {
         args: [1_000_000_000_000_000n, (await runtime.wallet.evmAddress()) as Address],
       });
       const depositRuling = await runtime.evaluate(deposit);
-      console.log('allowed vault deposit:', {
+      console.log('vault deposit (allowed method, unpriced):', {
         function: 'deposit(uint256,address)',
         decision: depositRuling.decision,
         usdValue: depositRuling.usdAmount,
+        reasons: depositRuling.reasons,
       });
     }
 

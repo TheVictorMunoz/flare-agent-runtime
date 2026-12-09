@@ -307,6 +307,11 @@ export class FlareAgentRuntime {
     return this.policyEngine.effectiveLimits();
   }
 
+  /** The XRPL network this runtime targets. Config only; no RPC read. */
+  get xrplNetwork(): XrplNetwork {
+    return this.xrplOptions.network;
+  }
+
   async status(): Promise<JsonObject> {
     const info = await this.flare.networkInfo();
     const evmAddress = await this.wallet.evmAddress();

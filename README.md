@@ -133,10 +133,11 @@ npm run verify        # format, lint, typecheck, build, tests with coverage
 npm run example:give-agent-10
 ```
 
-The example gives an agent a $10 budget and shows three refusals: a
-per-transaction cap, a disallowed method on an allowed contract, and an amount
-that requires owner approval. It runs against an in-process fake chain with a
-throwaway key.
+The example gives an agent a $10 budget and shows the refusals: a
+per-transaction cap, a disallowed method on an allowed contract, a deposit the
+runtime cannot price, and an amount that requires owner approval. It uses a
+mocked x402 endpoint and a throwaway key, and needs no network: its one chain
+read, the vault's `asset()`, fails closed offline with the same result.
 
 ## How it works
 
@@ -750,7 +751,7 @@ Examples, from a clone:
 
 ```bash
 npm run example:basic           # Coston2 reads, dry run
-npm run example:give-agent-10   # policy example against a fake chain
+npm run example:give-agent-10   # policy example, offline
 npm run example:x402            # x402 and ProofRails against fakes; LIVE=1 for mainnet
 npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 ```

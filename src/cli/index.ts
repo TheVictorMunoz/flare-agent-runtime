@@ -602,10 +602,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
                 'smart-account prepare needs --user-op <file.json>: the full PackedUserOperation (a bare hash is not accepted)',
               );
             }
-            const status = await runtime.status();
             const action = await runtime.smartAccounts.prepareInstruction({
               xrplAccount,
-              xrplNetwork: status['xrplNetwork'] as 'mainnet' | 'testnet' | 'devnet',
+              xrplNetwork: runtime.xrplNetwork,
               amountDrops: drops,
               walletId: Number(walletId),
               executorFeeUBA: BigInt(executorFee),
