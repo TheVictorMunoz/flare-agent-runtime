@@ -50,6 +50,7 @@ under **Security defaults**. Read those entries before upgrading.
   `PolicyEngine` takes the reader as an optional fourth constructor argument;
   `PreconditionReader` is exported, and `effectiveLimits()` lists the
   preconditions. A policy without `preconditions` behaves as before.
+  Contributed by @TonyMaccaroni79 (#6).
 - **Live Coston2 test for preconditions** (`tests/live/preconditions-coston2.test.ts`),
   run with the read-only Coston2 suite: a real contract's `true` allows, its
   `false` denies, and an address with no code denies.

@@ -93,12 +93,14 @@ Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.
 - The XRPL reconciliation of a payment that never reached the ledger.
 - Policy behaviour on Songbird and Coston.
 - Policy preconditions on Flare mainnet (tested live on Coston2 only).
+- macOS: not in CI. An outside tester ran the full suite, the policy and x402
+  fuzzers and the secret scan on macOS 15.6.1 (Apple M3, Node 24.23) for 0.1.1
+  and 0.1.2, all passing (#7). Reported, not reproduced by the maintainers.
 
 ## Not tested
 
 - FAssets redemption on any network.
 - FXRP payment-window expiry.
-- macOS.
 - Flare Confidential Compute (not supported; see [`fcc.md`](fcc.md)).
 - A malicious RPC endpoint, and chain reorganisations.
 

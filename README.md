@@ -35,6 +35,7 @@ unsigned transaction to this runtime for evaluation and signing. See
 - [Limitations](#limitations)
 - [Compatibility](#compatibility)
 - [Documentation](#documentation)
+- [Contributors](#contributors)
 
 ## Status
 
@@ -791,7 +792,8 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
   one; none is included.
 - **DeFi support is generic**: ERC-20, ERC-4626 and ABI-configured calls. No
   protocol addresses are built in.
-- **macOS is not tested in CI.**
+- **macOS is not tested in CI.** An outside tester ran the full suite on macOS
+  15 (Apple M3, Node 24) for 0.1.1 and 0.1.2, and it passed (#7).
 
 ## Compatibility
 
@@ -800,7 +802,7 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 | Node | 22.13 or newer, and 24. Below 22.12, `xrpl` fails to load with `ERR_REQUIRE_ESM`. On 22.12, `node:sqlite` requires a flag and the store falls back to memory |
 | Module system | ESM only |
 | TypeScript | `moduleResolution` `node16`, `nodenext` or `bundler`. `node`/`node10` resolves the root entry point only |
-| Operating systems | Linux and Windows (tested in CI). macOS untested |
+| Operating systems | Linux and Windows (tested in CI). macOS: not in CI; the full suite passed in an outside test report (#7) |
 | Flare networks | Flare (14), Coston2 (114), Songbird (19), Coston (16) |
 | XRPL networks | mainnet, testnet, devnet |
 | Package manager | npm (lockfile v3) |
@@ -821,6 +823,20 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 | [`docs/release-checklist.md`](docs/release-checklist.md) | Release process |
 | [`docs/reviews/`](docs/reviews) | Records of the internal reviews |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history. Changes to security defaults are listed under **Security defaults** |
+
+## Contributors
+
+Thank you to everyone outside the core team who has improved this project:
+
+- [@TonyMaccaroni79](https://github.com/TonyMaccaroni79): on-chain policy
+  preconditions, the project's first outside pull request (#6, shipped in
+  0.1.2).
+- [@AnubisCrypto666](https://github.com/AnubisCrypto666): the first macOS test
+  reports for 0.1.1 and 0.1.2, which found a unit test that needed the network
+  and an example that contradicted its own heading (#7).
+
+Bug reports, test reports and pull requests are all welcome; see
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Verifying a release
 
