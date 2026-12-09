@@ -10,6 +10,30 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
+### Added
+
+- `runtime.xrplNetwork`: the configured XRPL network, read from config with no
+  RPC call.
+
+### Fixed
+
+- `flare-agent smart-account prepare` no longer reads the Coston2 block height
+  before preparing; it only needed the XRPL network. Its unit test failed with
+  no network access (#7, reported by @AnubisCrypto666).
+- `give-agent-10`: steps 9-10 claimed an allowed action but the vault deposit
+  is denied, correctly, because the demo vault cannot be priced. The heading,
+  comments and output (now with the reasons) say so. Step 1 no longer reads the
+  network, and the README no longer calls it a fake chain (#7).
+- Base URL trimming no longer uses a regex with quadratic backtracking (CodeQL
+  js/polynomial-redos), and an invalid XRPL seed error no longer quotes the
+  decoder message, which could name a character of the seed.
+
+### CI
+
+- CodeQL code scanning on every PR, push to `main` and weekly.
+- Unit tests and the example run with every Flare RPC pointed at a closed port,
+  so a hidden network read fails CI.
+
 ## [0.1.2] - 2026-12-08
 
 ### Added

@@ -57,6 +57,14 @@ jobs:
 
       - name: Unit and integration tests, with coverage thresholds
         run: npm run coverage
+        # The suite and the example are documented as offline. Pointing every
+        # Flare RPC at a closed port turns any hidden network read into a
+        # failure here instead of a pass that depends on CI having internet.
+        env:
+          FLARE_FLARE_RPC_URL: http://127.0.0.1:9
+          FLARE_COSTON2_RPC_URL: http://127.0.0.1:9
+          FLARE_SONGBIRD_RPC_URL: http://127.0.0.1:9
+          FLARE_COSTON_RPC_URL: http://127.0.0.1:9
 
       - name: Documented test counts match the suite
         run: npm run count:tests
@@ -139,9 +147,17 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
 
-      # Fully mocked; makes no network calls and spends nothing.
+      # Mocked; needs no network and spends nothing.
       - name: give-agent-10
         run: npx tsx examples/give-agent-10/index.ts
+        # The suite and the example are documented as offline. Pointing every
+        # Flare RPC at a closed port turns any hidden network read into a
+        # failure here instead of a pass that depends on CI having internet.
+        env:
+          FLARE_FLARE_RPC_URL: http://127.0.0.1:9
+          FLARE_COSTON2_RPC_URL: http://127.0.0.1:9
+          FLARE_SONGBIRD_RPC_URL: http://127.0.0.1:9
+          FLARE_COSTON_RPC_URL: http://127.0.0.1:9
 
   live-reads:
     # Read-only against public endpoints. Never spends and holds no key. Kept
