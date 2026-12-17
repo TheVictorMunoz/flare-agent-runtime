@@ -211,6 +211,9 @@ because the user is about to give that address an allowance.
   Each execution uses a new grant nonce, so a retry without a key after the first
   one was mined is a second execution. With the key it is refused.
 - **The executor pays gas** and needs FLR or C2FLR.
+- **Check `status`, not only that `execute` returned.** A transaction that was mined
+  and reverted resolves with `status: 'failed'`. Two different executions signed for
+  the same grant nonce end this way: the chain accepts one and reverts the other.
 - **An approval is bound to one grant nonce.** If another execution runs first,
   request a new approval.
 - **No ERC-4337 or ERC-7579 session keys.** The v0.6, v0.7 and v0.8 EntryPoint

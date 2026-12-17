@@ -301,9 +301,54 @@ describe('concurrent execution', () => {
       });
     const [first, second] = [await prepare(40n), await prepare(39n)];
     const results = await Promise.allSettled([runtime.execute(first), runtime.execute(second)]);
-    expect(results.filter((result) => result.status === 'fulfilled').length).toBeLessThanOrEqual(1);
+    // The loser is refused before signing or, if both were signed, reverts on chain
+    // and resolves as `failed`. Which one depends on timing.
+    const confirmed = results.filter(
+      (result) => result.status === 'fulfilled' && result.value.status === 'confirmed',
+    );
+    expect(confirmed).toHaveLength(1);
     const moved = await c.balance(recipient);
     expect([39n, 40n]).toContain(moved);
+    expect((await runtime.delegations.readGrant(c.loop, grantId)).nonce).toBe('1');
+  }, 60_000);
+
+  it('reverts the second of two signed executions that share a nonce', async () => {
+    const runtime = await runtimeWith();
+    const { recipient, grantId } = await c.authorize(executor.address);
+    const prepare = (amount: bigint) =>
+      runtime.delegations.prepareExecution({
+        contract: c.loop,
+        grantId,
+        operationIndex: 0,
+        amount,
+      });
+    const actions = [await prepare(40n), await prepare(39n)];
+    // Both are simulated before either is sent, and no block is mined until both are
+    // in the pool, so both pass every check before signing.
+    const simulations = [await runtime.simulate(actions[0]!), await runtime.simulate(actions[1]!)];
+    expect(simulations.map((simulation) => simulation.ok)).toEqual([true, true]);
+    await c.test.setAutomine(false);
+    await c.test.setIntervalMining({ interval: 0 });
+    const sent = [];
+    try {
+      for (const [i, action] of actions.entries()) {
+        sent.push(
+          await runtime.execute(action, { waitForReceipt: false, simulation: simulations[i]! }),
+        );
+      }
+      expect(sent.map((result) => result.status)).toEqual(['submitted', 'submitted']);
+    } finally {
+      await c.test.mine({ blocks: 1 });
+      await c.test.setIntervalMining({ interval: 1 });
+      await c.test.setAutomine(true);
+    }
+    const receipts = await Promise.all(
+      sent.map(({ transactionHash }) =>
+        c.pub.waitForTransactionReceipt({ hash: transactionHash as Hex }),
+      ),
+    );
+    expect(receipts.map((receipt) => receipt.status)).toEqual(['success', 'reverted']);
+    expect(await c.balance(recipient)).toBe(40n);
     expect((await runtime.delegations.readGrant(c.loop, grantId)).nonce).toBe('1');
   }, 60_000);
 });
