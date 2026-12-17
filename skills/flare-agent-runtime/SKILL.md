@@ -55,6 +55,7 @@ Reads are free and need no signature. Use them.
 | `policy_get_effective_limits` | What you are actually allowed to do |
 | `smart_account_lookup` | XRPL address → Flare personal account and balances |
 | `audit_list` | What has already happened |
+| `delegation_get_grant` | What a user authorized you to do with their tokens: operations, limits, what is left |
 
 Prices, protocol state, contract addresses, FAssets settings and everything else
 about the chain come from the Flare MCP server.
@@ -195,6 +196,15 @@ payment that may already have landed must never be sent a second time.
 
 The executor and operator roles are separate infrastructure. This runtime prepares
 and evaluates; it does not act as an FAssets agent or an executor.
+
+## Acting for a user: delegated execution
+
+A user can authorize you, on chain, to repeat fixed operations with their tokens.
+Read the grant with `delegation_get_grant`, then call `delegation_execute` with
+the operation index and an amount in base units. The recipient is fixed by the
+grant. Run one at a time, and wait until `nextExecutionAt`. Pass an
+`idempotencyKey` naming the run, and reuse it when you retry. If the grant is
+revoked, expired or spent, stop and tell the user; only they can make a new one.
 
 ## Confidential compute: FCC (paused)
 

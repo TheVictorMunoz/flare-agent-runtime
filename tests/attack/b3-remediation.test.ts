@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeAction } from '../../src/actions/normalize.js';
 import { PolicyDeniedError } from '../../src/core/errors.js';
-import { BOB, USDT0, basePolicy, buildHarness } from '../helpers.js';
+import { BOB, USDT0, RESERVE_ZERO_LOTS, basePolicy, buildHarness } from '../helpers.js';
 
 const XRPL_ACCOUNT = 'rEhh6f9rj5UUBhFzGGaxS5zYU2CCqKFXBC';
 const XRPL_DESTINATION = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
@@ -411,9 +411,7 @@ describe('B3-05: FAsset native collateral is accounted', () => {
     fAsset: FASSET,
     lots: '0',
     amount: '0',
-    signature: 'reserveCollateral(uint256)',
-    selector: '0x12345678' as const,
-    data: '0x12345678' as const,
+    ...RESERVE_ZERO_LOTS,
     value,
   });
 

@@ -194,7 +194,7 @@ export class FlareExecutor {
       // some failures, so the caller settles this as needing reconciliation
       // rather than releasing the reservation.
       throw new RpcError(
-        `Broadcast failed after signing: ${error instanceof Error ? error.message : String(error)}. Check whether the transaction reached the network before retrying.`,
+        `Broadcast failed after signing: ${broadcastErrorText(error)}. Check whether the transaction reached the network before retrying.`,
         { action: action.type },
       );
     }
@@ -234,6 +234,17 @@ export class FlareExecutor {
     }
     return result;
   }
+}
+
+/**
+ * The node's reason, without the request. viem's full message quotes the raw
+ * signed transaction, which anyone who reads the error could broadcast.
+ */
+function broadcastErrorText(error: unknown): string {
+  if (error instanceof BaseError) {
+    return [error.shortMessage, error.details].filter(Boolean).join(' ');
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function summarizeReceipt(receipt: TransactionReceipt): JsonObject {

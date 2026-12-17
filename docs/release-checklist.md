@@ -49,7 +49,10 @@ git tag v<version> <merge commit>
 git push origin v<version>
 ```
 
-The `release` environment requires the `NPM_TOKEN` secret and accepts
+Publishing uses npm trusted publishing, so there is no npm token. The package's
+settings on npmjs.com must name a GitHub Actions trusted publisher: repository
+`TheVictorMunoz/flare-agent-runtime`, workflow `release.yml`, environment
+`release`, with `npm publish` allowed. The `release` environment accepts
 deployments from `v*` tags.
 
 ## After publishing

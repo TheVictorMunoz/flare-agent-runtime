@@ -11,9 +11,11 @@
  */
 
 import { ERC20_ABI, ERC4626_ABI, normalizeAction, type ActionInput } from './actions/normalize.js';
+import { assertActionConsistent, fassetExecutorOf } from './actions/verify.js';
 import { parseUnsignedTransaction, parseXrplPaymentPlan } from './actions/prepared.js';
 import { actionHash } from './actions/hash.js';
 import {
+  type FAssetAction,
   isEvmAction,
   movesValue,
   type AgentAction,
@@ -23,7 +25,7 @@ import {
 import { readRedeemerUnderlyingAddress } from './fassets/underlying-address.js';
 import { AuditLog } from './core/audit.js';
 import { systemClock, type Clock } from './core/clock.js';
-import { registerSensitiveEndpoint } from './core/redact.js';
+import { redactString, registerSensitiveEndpoint } from './core/redact.js';
 import {
   ConfigurationError,
   SignerUnavailableError,
@@ -31,6 +33,12 @@ import {
 } from './core/errors.js';
 import { createLogger, silentLogger, type Logger } from './core/logger.js';
 import type { Address, Hex, JsonObject } from './core/types.js';
+import { Delegations } from './delegation/index.js';
+import {
+  DELEGATED_EXECUTION_SELECTORS,
+  type DelegationState,
+  type TrustedDelegationContract,
+} from './delegation/mechanism.js';
 import { FAssets } from './fassets/index.js';
 import { ASSET_MANAGER_ABI } from './fassets/abi.js';
 import { decodeDirectMintingMemo } from './fassets/direct-minting.js';
@@ -151,6 +159,14 @@ export interface CreateRuntimeOptions {
   priceResolver?: PriceResolver;
   /** Static USD prices merged into the default resolver chain. */
   staticPrices?: Record<string, string>;
+  delegation?: {
+    /**
+     * Delegation contracts to accept, instead of the LoopDelegation build shipped
+     * with this package at its fixed address. List one only if you know both its
+     * source and the transaction that created it.
+     */
+    trustedContracts?: readonly TrustedDelegationContract[];
+  };
   /**
    * Decimals of x402 tokens the runtime cannot read on chain, keyed by address.
    * A payment whose decimals are unknown is unpriced, so USD caps deny it.
@@ -214,6 +230,8 @@ export class FlareAgentRuntime {
   readonly x402: X402Client;
   readonly smartAccounts: SmartAccounts;
   readonly fassets: FAssets;
+  /** Execution under a user's on-chain delegation. */
+  readonly delegations: Delegations;
   readonly logger: Logger;
   readonly clock: Clock;
 
@@ -244,6 +262,7 @@ export class FlareAgentRuntime {
     x402: X402Client;
     smartAccounts: SmartAccounts;
     fassets: FAssets;
+    delegations: Delegations;
     proofrails: ProofRailsClient | undefined;
     evidenceVerifier: EvidenceVerifier | undefined;
     xrplOptions: { network: XrplNetwork; endpoint?: string };
@@ -265,6 +284,7 @@ export class FlareAgentRuntime {
     this.x402 = parts.x402;
     this.smartAccounts = parts.smartAccounts;
     this.fassets = parts.fassets;
+    this.delegations = parts.delegations;
     this.proofrails = parts.proofrails;
     this.evidenceVerifier = parts.evidenceVerifier;
     this.xrplOptions = parts.xrplOptions;
@@ -368,14 +388,81 @@ export class FlareAgentRuntime {
     ) {
       return this.withVaultMetadata(action);
     }
-    if (action.type !== 'token_transfer' && action.type !== 'token_approve') return action;
-    if (action.network !== this.network) return action;
+    if (
+      action.type === 'fasset_reserve_collateral' ||
+      action.type === 'fasset_execute_minting' ||
+      action.type === 'fasset_redeem'
+    ) {
+      return this.withFAssetSettings(action);
+    }
+    if (
+      action.type !== 'token_transfer' &&
+      action.type !== 'token_approve' &&
+      action.type !== 'delegated_execute'
+    ) {
+      return action;
+    }
+    // Whatever the caller stated goes first, so a failed read leaves the token
+    // unpriced and unnamed instead of as the caller described it.
+    const { decimals: _decimals, symbol: _symbol, ...stripped } = action;
+    if (action.network !== this.network) return stripped;
     const metadata = await this.flare.readTokenPolicyMetadata(action.token);
-    if (!metadata) return action;
+    if (!metadata) return stripped;
     return {
-      ...action,
+      ...stripped,
       decimals: metadata.decimals,
       ...(metadata.symbol ? { symbol: metadata.symbol } : {}),
+    };
+  }
+
+  /**
+   * `prepareForPolicy`, then refuse what could not be signed anyway, so that
+   * `evaluate` never answers ALLOW to it.
+   *
+   * An EVM action for another network is refused: every fact policy relies on is
+   * read from this runtime's network, and a signature for the other one would
+   * still be valid there.
+   */
+  private async checkedAction(input: ActionInput | AgentAction): Promise<AgentAction> {
+    const action = await this.prepareForPolicy(input);
+    if (action.domain === 'evm' && action.network !== this.network) {
+      throw new UnsupportedActionError(
+        `this runtime is connected to ${this.network}, not ${action.network}; create a runtime for ${action.network}`,
+        { network: action.network },
+      );
+    }
+    if (action.type === 'smart_account_execute') {
+      const controller = await this.smartAccounts.controllerAddress();
+      if (action.masterAccountController.toLowerCase() !== controller.toLowerCase()) {
+        throw new UnsupportedActionError(
+          `${action.masterAccountController} is not the MasterAccountController of ${this.network} (${controller})`,
+        );
+      }
+    }
+    assertActionConsistent(action);
+    return action;
+  }
+
+  /**
+   * FXRP, the AssetManager and the lot size come from chain. The calldata of a
+   * lot-based call carries lots only, so a stated `amount` could otherwise be
+   * smaller than what the lots are worth, under every FXRP limit.
+   */
+  private async withFAssetSettings(action: FAssetAction): Promise<FAssetAction> {
+    if (action.network !== this.network) return action;
+    const settings = await this.fassets.getSettings();
+    if (action.assetManager.toLowerCase() !== settings.assetManager.toLowerCase()) {
+      throw new UnsupportedActionError(
+        `${action.assetManager} is not the FXRP AssetManager of ${this.network} (${settings.assetManager})`,
+      );
+    }
+    const byLots =
+      action.type !== 'fasset_execute_minting' &&
+      action.selector.toLowerCase() !== REDEEM_AMOUNT_SELECTOR;
+    return {
+      ...action,
+      fAsset: settings.fAsset,
+      ...(byLots ? { amount: (BigInt(action.lots) * BigInt(settings.lotSizeUBA)).toString() } : {}),
     };
   }
 
@@ -487,7 +574,7 @@ export class FlareAgentRuntime {
     input: ActionInput | AgentAction,
     context: EvaluationContext = {},
   ): Promise<Evaluation> {
-    const action = await this.prepareForPolicy(input);
+    const action = await this.checkedAction(input);
     let simulation = context.simulation;
     if (!simulation && isEvmAction(action) && this.policy.simulation.requireForEvmWrites) {
       const from = await this.evmAddressOrZero(action);
@@ -509,7 +596,7 @@ export class FlareAgentRuntime {
     input: ActionInput | AgentAction,
     options: ExecuteOptions = {},
   ): Promise<ExecuteResult> {
-    const action = await this.prepareForPolicy(input);
+    const action = await this.checkedAction(input);
 
     if (action.domain === 'xrpl') {
       return this.executeXrpl(action, options);
@@ -695,6 +782,8 @@ export class FlareAgentRuntime {
    * - `reserveCollateral`, `redeem` and `redeemAmount` on the FXRP AssetManager
    *   become FAssets actions, so FXRP is accounted and the redemption payout
    *   address is checked;
+   * - an execution under a user's delegation becomes a `delegated_execute`
+   *   action, so the grant, the token and its recipient are checked;
    * - anything else is a contract call, decoded against Flare protocol ABIs
    *   and allowed only by `contracts.allow`.
    *
@@ -761,6 +850,13 @@ export class FlareAgentRuntime {
         ),
         target,
       };
+    }
+
+    if (DELEGATED_EXECUTION_SELECTORS.has(selector)) {
+      if (value !== '0') {
+        throw new UnsupportedActionError('a delegated execution must not attach native value');
+      }
+      return { action: await this.delegations.actionFromCalldata(to, data, base), target };
     }
 
     const assetManager = await this.fassets.assetManagerAddress().catch(() => undefined);
@@ -862,7 +958,11 @@ export class FlareAgentRuntime {
     if (!fragment || fragment.type !== 'function') return undefined;
     const settings = await this.fassets.getSettings();
     const lotSize = BigInt(settings.lotSizeUBA);
+    const executor = fassetExecutorOf(
+      decoded as { functionName: string; args: readonly unknown[] },
+    );
     const common = {
+      ...(executor ? { executor } : {}),
       domain: 'evm' as const,
       network: base.network,
       chainId: chainIdFor(base.network),
@@ -937,6 +1037,9 @@ export class FlareAgentRuntime {
       action.type === 'vault_deposit' ||
       action.type === 'vault_withdraw' ||
       action.type === 'vault_redeem' ||
+      action.type === 'delegated_execute' ||
+      action.type === 'fasset_reserve_collateral' ||
+      action.type === 'fasset_redeem' ||
       action.type === 'xrpl_payment';
     const needsXrpl = action.type === 'fasset_redeem';
     // Every XRPL payment: a tag-only payment to the Core Vault mints FXRP too (C1).
@@ -970,6 +1073,23 @@ export class FlareAgentRuntime {
           .catch(() => undefined);
       }
     }
+    let delegation: DelegationState | undefined;
+    let delegationFailure: string | undefined;
+    if (action.type === 'delegated_execute') {
+      if (action.network !== this.network) {
+        delegationFailure = `this runtime reads ${this.network}, not ${action.network}`;
+      } else {
+        // Read again here even though the builder just did: an action can be
+        // minutes old, and only the grant as it is now says what is allowed.
+        await this.delegations.readGrant(action.contract, action.grantId).then(
+          (state) => (delegation = state),
+          (error: unknown) =>
+            (delegationFailure = redactString(
+              error instanceof Error ? error.message : String(error),
+            )),
+        );
+      }
+    }
     // Every key is present, undefined when unknown, so a caller's option of the
     // same name spread earlier can never stand in for what the chain said.
     return {
@@ -978,6 +1098,8 @@ export class FlareAgentRuntime {
       directMintingPaymentAddress,
       directMintingOpen,
       smartAccountPersonalAccount,
+      delegation,
+      delegationFailure,
       coreVaultUnknown: needsCoreVault && !coreVault?.live,
     };
   }
@@ -1044,7 +1166,7 @@ export class FlareAgentRuntime {
     // Through the same preparation and chain context as evaluate()/execute():
     // without it the receiver and Core Vault rules have nothing to compare
     // against and are skipped.
-    const action = await this.prepareForPolicy(await toAction(input as never, context));
+    const action = await this.checkedAction(await toAction(input as never, context));
     const chainContext = {
       ...(await this.smartAccountContext(action)),
       ...(await this.receiverContext(action)),
@@ -1587,6 +1709,7 @@ export async function createFlareAgentRuntime(
       fassets.directMintingPaymentAddress(),
     ),
     fassets,
+    delegations: new Delegations(flare.publicClient, network, options.delegation?.trustedContracts),
     proofrails,
     evidenceVerifier,
     xrplOptions: {
@@ -1613,6 +1736,11 @@ export type { AuthorizationGrant };
 
 const ERC20_TRANSFER = '0xa9059cbb';
 const ERC20_APPROVE = '0x095ea7b3';
+
+/** Carries an amount, where the other FAssets calls carry lots. */
+const REDEEM_AMOUNT_SELECTOR = toFunctionSelector(
+  'redeemAmount(uint256,string,address)',
+).toLowerCase();
 
 /** ERC-4626 selectors the runtime turns into typed vault actions. */
 const VAULT_SELECTORS: ReadonlyMap<string, VaultAction['type']> = new Map([

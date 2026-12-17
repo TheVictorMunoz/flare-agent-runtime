@@ -28,6 +28,11 @@ import type { Hex, PolicyDecision, RiskClass } from '../core/types.js';
 import type { SpendLimitWindow } from '../persistence/types.js';
 import { usdToMicros } from '../persistence/accounting.js';
 import { networkConfig } from '../flare/chains.js';
+import {
+  DELEGATED_EXECUTION_SELECTORS,
+  TRANSFER_FROM_SIGNATURE,
+  type DelegationState,
+} from '../delegation/mechanism.js';
 import { decodeDirectMintingMemo } from '../fassets/direct-minting.js';
 import {
   checkPrecondition,
@@ -120,6 +125,13 @@ export interface EvaluationContext {
    * here, so it counts as "self" for their receivers. Supplied by the runtime.
    */
   smartAccountPersonalAccount?: string;
+  /**
+   * The grant behind a `delegated_execute` action, read from chain by the
+   * runtime. Absent means it could not be verified, and the action is denied.
+   */
+  delegation?: DelegationState;
+  /** Why `delegation` is absent, for the denial reason. */
+  delegationFailure?: string;
 }
 
 export interface Evaluation {
@@ -180,7 +192,8 @@ function movesToken(action: AgentAction): boolean {
   return (
     action.type === 'token_transfer' ||
     action.type === 'token_approve' ||
-    action.type === 'x402_payment'
+    action.type === 'x402_payment' ||
+    action.type === 'delegated_execute'
   );
 }
 
@@ -236,6 +249,7 @@ export function valueOf(action: AgentAction): ValueSummary {
       return nativeValueOf(action.network, action.amount);
     case 'token_transfer':
     case 'token_approve':
+    case 'delegated_execute':
       // No default: assuming 18 priced a 6-decimal stablecoin 10^12 too low (T2-02).
       return {
         assetKey: assetKeyFor(action.network, action.token),
@@ -374,6 +388,7 @@ export class PolicyEngine {
     this.checkProtocolReceivers(action, context, reasons);
     this.checkCoreVaultPayment(action, context, reasons);
     this.checkSmartAccountInstructions(action, context, reasons, approvalReasons);
+    this.checkDelegation(action, context, reasons);
     this.checkFcc(action, reasons);
     await this.checkPreconditions(action, reasons);
 
@@ -519,6 +534,15 @@ export class PolicyEngine {
       case 'token_approve':
         recipients.push(action.spender);
         break;
+      case 'delegated_execute':
+        // Value returning to the user it belongs to needs no listing, but an
+        // address the owner blocked is blocked in either role.
+        if (matchesList(action.grantor, this.policy.recipients.block)) {
+          reasons.push(`grantor ${action.grantor} is on the blocked recipients list`);
+        }
+        if (lower(action.operation.beneficiary) === lower(action.grantor)) return;
+        recipients.push(action.operation.beneficiary);
+        break;
       case 'xrpl_payment':
         // XRPL destinations are governed by the dedicated xrpl block.
         return;
@@ -562,6 +586,11 @@ export class PolicyEngine {
               `contract_call carries ERC-20 ${erc20} calldata; send it as token_transfer or token_approve so asset, recipient and spending limits apply`,
             );
           }
+          if (DELEGATED_EXECUTION_SELECTORS.has(lower(action.selector))) {
+            reasons.push(
+              'contract_call carries a delegated execution; build it with runtime.delegations (actionFromTransaction does this) so the grant, token, recipient and spending limits are checked',
+            );
+          }
           const fasset = FASSET_VALUE_SELECTORS.get(lower(action.selector));
           if (fasset) {
             reasons.push(
@@ -594,6 +623,9 @@ export class PolicyEngine {
         signature = action.signature;
         selector = action.selector;
         break;
+      case 'delegated_execute':
+        this.checkDelegatedContracts(action, reasons);
+        return;
       case 'smart_account_execute':
         contract = action.masterAccountController;
         signature = action.signature;
@@ -888,6 +920,15 @@ export class PolicyEngine {
           owners.push(action.owner);
         }
       }
+    }
+
+    // Whoever is nominated to finish an FAssets operation can collect what is
+    // attached for it.
+    if (
+      (action.type === 'fasset_reserve_collateral' || action.type === 'fasset_redeem') &&
+      action.executor !== undefined
+    ) {
+      evmReceivers.push(action.executor);
     }
 
     if (action.type === 'xrpl_payment') {
@@ -1222,6 +1263,106 @@ export class PolicyEngine {
       if (!selves.includes(owner.toLowerCase())) {
         reasons.push(`${prefix}spends the vault shares of ${owner}, which is not this agent`);
       }
+    }
+  }
+
+  /**
+   * The delegation contract and the contract it calls, against the same
+   * `contracts` rules as a direct call.
+   *
+   * The delegation contract must be listed even under `contracts.default:
+   * allow`: it decides what this signature does with somebody else's tokens, so
+   * naming it is the owner's decision, never the agent's. An ERC-20 transfer is
+   * governed by the asset and recipient rules, as a `token_transfer` is.
+   */
+  private checkDelegatedContracts(
+    action: Extract<AgentAction, { type: 'delegated_execute' }>,
+    reasons: string[],
+  ): void {
+    const listed = this.policy.contracts.allow.some(
+      (rule) => rule.address !== undefined && lower(rule.address) === lower(action.contract),
+    );
+    if (!listed) {
+      reasons.push(
+        `delegation contract ${action.contract} is not in contracts.allow; it must be listed even when contracts.default is allow`,
+      );
+    }
+    this.checkMethodAllowed(action.contract, action.signature, action.selector, reasons);
+    const { target, signature, selector } = action.operation;
+    if (matchesList(action.token, this.policy.contracts.block)) {
+      reasons.push(`contract ${action.token} is on the blocked contracts list`);
+    }
+    if (signature !== TRANSFER_FROM_SIGNATURE) {
+      this.checkMethodAllowed(target, signature, selector, reasons, 'delegated operation: ');
+    }
+  }
+
+  /**
+   * The on-chain grant behind a delegated execution.
+   *
+   * The contract enforces all of this itself; that is what protects the user
+   * from this runtime. Checking it here means a signature is never produced for
+   * an execution the grant does not cover, and that the fields the other rules
+   * just read (token, recipient, target) are the chain's and not the caller's.
+   * Runs whatever `simulation.requireForEvmWrites` says.
+   */
+  private checkDelegation(
+    action: AgentAction,
+    context: EvaluationContext,
+    reasons: string[],
+  ): void {
+    if (action.type !== 'delegated_execute') return;
+    const grant = context.delegation;
+    if (!grant) {
+      reasons.push(
+        `the on-chain grant could not be verified${context.delegationFailure ? `: ${context.delegationFailure}` : ''}; refusing rather than guessing`,
+      );
+      return;
+    }
+    const operation = grant.operations[action.operationIndex];
+    const same =
+      grant.mechanism === action.mechanism &&
+      lower(grant.contract) === lower(action.contract) &&
+      lower(grant.grantId) === lower(action.grantId) &&
+      lower(grant.grantor) === lower(action.grantor) &&
+      lower(grant.token) === lower(action.token) &&
+      operation !== undefined &&
+      lower(operation.target) === lower(action.operation.target) &&
+      lower(operation.selector) === lower(action.operation.selector) &&
+      operation.signature === action.operation.signature &&
+      lower(operation.beneficiary) === lower(action.operation.beneficiary) &&
+      operation.minSharesPerAsset === action.operation.minSharesPerAsset;
+    if (!same) {
+      reasons.push('the action does not describe the grant and operation stored on chain');
+      return;
+    }
+
+    const self = context.selfEvmAddress;
+    if (self === undefined || lower(grant.executor) !== lower(self)) {
+      reasons.push(
+        `the grant names executor ${grant.executor}, not this agent's wallet${self === undefined ? ' (unknown)' : ` ${self}`}`,
+      );
+    }
+    if (grant.revoked) reasons.push('the user revoked this grant');
+    if (grant.blockTimestamp >= grant.expiresAt) {
+      reasons.push(`the grant expired at ${grant.expiresAt}`);
+    } else if (grant.blockTimestamp < grant.nextExecutionAt) {
+      reasons.push(
+        `the grant accepts its next execution at ${grant.nextExecutionAt}, and chain time is ${grant.blockTimestamp}`,
+      );
+    }
+    if (action.nonce !== grant.nonce) {
+      reasons.push(`grant nonce ${action.nonce} is not current (expected ${grant.nonce})`);
+    }
+    const amount = BigInt(action.amount);
+    if (amount === 0n) reasons.push('a delegated execution must move a non-zero amount');
+    if (amount > BigInt(grant.maxPerExecution)) {
+      reasons.push(
+        `amount ${amount} exceeds the grant's per-execution limit ${grant.maxPerExecution}`,
+      );
+    }
+    if (amount > BigInt(grant.remaining)) {
+      reasons.push(`amount ${amount} exceeds the grant's remaining budget ${grant.remaining}`);
     }
   }
 

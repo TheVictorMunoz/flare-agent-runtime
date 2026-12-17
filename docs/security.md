@@ -114,6 +114,10 @@ production.
 | Redemption payout string that is not a valid classic XRPL address | Denied |
 | Policy file invalid or contains an unknown key | The runtime does not start |
 | Registry name in the policy does not resolve | The runtime does not start |
+| Delegated execution whose grant cannot be read, or whose contract is not trusted | Denied |
+| Delegation contract not in `contracts.allow`, even under `contracts.default: allow` | Denied |
+| Delegated execution carried by any other action type | Denied |
+| `smart_account_execute` or `fasset_*` action whose calldata is not a MasterAccountController or AssetManager call | Denied |
 | A precondition returns `false`, cannot be read, or returns anything but one `bool` | Every value-moving action is denied |
 | A precondition names a network other than the runtime's | The runtime does not start |
 
@@ -137,6 +141,24 @@ on Flare run arbitrary calls. Every such memo is denied unless the policy sets
 The calls inside an instruction are not counted against spending limits; only
 the XRP amount of the payment is. The owner's approval stands in for those
 limits.
+
+## Delegated execution
+
+A `delegated_execute` action moves a user's tokens, not the agent's, under a
+grant that user made on chain. Two independent layers apply. The contract
+enforces the grant and holds even when this process is compromised; the policy
+here only decides what this process signs. [`delegation.md`](delegation.md)
+compares them and lists what still has to be trusted.
+
+- The grant id, operation, amount and nonce must match the calldata being signed.
+- The token, recipient, target and grantor must match the grant, which `runtime`
+  and the MCP server read from chain again for every evaluation, replacing
+  anything the caller supplied. `runtime.wallet.authorize()` takes its context
+  from the caller, so never give `runtime.wallet` to agent code.
+- The contract must be the shipped build at its fixed address, or one the owner
+  trusted explicitly, and be listed in
+  `contracts.allow`, even under `contracts.default: allow`.
+- The executor named in the grant must be this wallet.
 
 ## Calldata decoding
 

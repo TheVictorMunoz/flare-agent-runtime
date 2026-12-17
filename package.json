@@ -1,6 +1,6 @@
 {
   "name": "flare-agent-runtime",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Spending policy for AI agents on Flare, XRPL and x402 paid APIs, enforced in code outside the model.",
   "license": "MIT",
   "repository": {
@@ -44,6 +44,7 @@
   "files": [
     "dist",
     "bin",
+    "contracts",
     "skills",
     "README.md",
     "THIRD_PARTY_NOTICES.md"
@@ -69,7 +70,9 @@
     "count:tests": "node scripts/count-tests.mjs",
     "coverage": "vitest run --project unit --coverage",
     "licenses": "node scripts/license-inventory.mjs",
-    "check:install-scripts": "node scripts/check-install-scripts.mjs"
+    "check:install-scripts": "node scripts/check-install-scripts.mjs",
+    "contracts:build": "node scripts/compile-contracts.mjs",
+    "example:delegated-loop": "tsx examples/delegated-loop/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -81,6 +84,8 @@
   },
   "devDependencies": {
     "@flarenetwork/smart-accounts-encoder": "0.1.2",
+    "@foundry-rs/anvil": "1.7.1",
+    "@openzeppelin/contracts": "5.7.0",
     "@types/node": "^22.15.0",
     "@typescript-eslint/eslint-plugin": "^8.46.0",
     "@typescript-eslint/parser": "^8.46.0",
@@ -88,6 +93,7 @@
     "@x402/core": "^2.29.0",
     "eslint": "^9.39.0",
     "prettier": "^3.6.2",
+    "solc": "0.8.39",
     "tsx": "^4.20.0",
     "typescript": "^5.9.3",
     "vitest": "^5.0.5"
@@ -105,6 +111,7 @@
     "wallet-policy"
   ],
   "overrides": {
-    "ws": "$ws"
+    "ws": "$ws",
+    "tmp": "0.2.7"
   }
 }

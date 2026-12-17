@@ -2,7 +2,8 @@
 
 `flare-agent-runtime` is MIT licensed.
 
-No source files were copied from upstream repositories. This file records
+No source files were copied from upstream repositories. One compiled contract
+includes OpenZeppelin code; see below. This file records
 where concepts, interfaces and on-chain ABIs were derived from other projects.
 
 ---
@@ -128,3 +129,29 @@ Development-only: `typescript`, `vitest`, `eslint`, `prettier`, `tsx`,
 `@types/node`, `@typescript-eslint/*`.
 
 Full license texts are in each package's `node_modules` directory.
+
+---
+
+## OpenZeppelin Contracts 5.7.0 (MIT)
+
+Copyright (c) 2016-2026 Zeppelin Group Ltd.
+<https://github.com/OpenZeppelin/openzeppelin-contracts>
+
+`contracts/LoopDelegation.sol` imports `SafeERC20`, `ReentrancyGuard`, `IERC20`
+and `IERC4626`. Their compiled code is part of `LOOP_DELEGATION_BYTECODE` in
+`src/delegation/loop-artifact.ts`. The sources are a development dependency and
+are not included in this package.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions: The above copyright notice and this
+permission notice shall be included in all copies or substantial portions of the
+Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

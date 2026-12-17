@@ -127,7 +127,9 @@ export function summarizeAction(
         ...summary,
         network: action.network,
         contract: action.assetManager,
-        functionName: action.signature,
+        functionName: action.executor
+          ? `${action.signature} with executor ${action.executor}`
+          : action.signature,
       };
     case 'smart_account_execute':
       return {
@@ -136,6 +138,14 @@ export function summarizeAction(
         contract: action.masterAccountController,
         functionName: action.signature,
         destination: action.xrplAccount,
+      };
+    case 'delegated_execute':
+      return {
+        ...summary,
+        network: action.network,
+        contract: action.contract,
+        functionName: `${action.operation.signature} on ${action.operation.target} for ${action.grantor}`,
+        destination: action.operation.beneficiary,
       };
     case 'fcc_invoke':
       return {

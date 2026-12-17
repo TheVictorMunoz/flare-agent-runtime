@@ -10,8 +10,48 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Security
+
+- **A hand-built action could carry a call policy did not see.** A
+  `smart_account_execute` or `fasset_*` action accepted any calldata, so code
+  passing its own action object to `runtime.execute()` could send, for example, an
+  ERC-20 `transfer` to a contract the policy allowed, with the recipient, asset and
+  spending rules not applied. Present in 0.1.0 to 0.1.2. No MCP tool accepts such an
+  action. These types now accept only MasterAccountController and AssetManager
+  calls.
+- **Caller-stated token decimals and symbol are dropped** when the token's own
+  cannot be read. Previously they were kept, and could get past USD limits and
+  symbol allowlists.
+- **The FXRP amount of a lot-based action is taken from its lots** and the live lot
+  size, and the AssetManager must be the live one.
+- **An EVM action for a network other than the runtime's is refused.** It used to be
+  evaluated without chain facts, signed for that network and sent to the wrong node,
+  and the error quoted the signed transaction. Broadcast errors no longer do.
+- `runtime.evaluate()` refuses malformed actions, as `execute()` does, instead of
+  answering ALLOW.
+
+### Security defaults
+
+- **The executor address in an FAssets `redeem`, `redeemAmount` or
+  `reserveCollateral` call** must be zero, this wallet, or on `recipients.allow`. It can
+  collect the native value attached for it, and was neither checked nor shown.
+- A `smart_account_execute` action must name the live MasterAccountController and the
+  XRPL account in its calldata.
+
 ### Added
 
+- **Delegated execution.** A user authorizes a capped ERC-20 budget once, in the
+  new `LoopDelegation` reference contract, and the agent spends from it with its
+  own executor key. `runtime.delegations` prepares the user's unsigned
+  authorization and revocation, and the agent's `delegated_execute` action,
+  which `runtime.execute()` runs through the existing policy, simulation,
+  approval, spending and audit path. MCP: `delegation_get_grant` and
+  `delegation_execute`. The contract enforces every limit itself. It was reviewed
+  by the project, not by an independent firm. See `docs/delegation.md`.
+- `contracts/` ships in the package, with the compiled ABI, bytecode and code hash
+  exported as `LOOP_DELEGATION_*`.
 - `runtime.xrplNetwork`: the configured XRPL network, read from config with no
   RPC call.
 
@@ -298,6 +338,7 @@ Defects found by internal review before this release, and their fixes, are
 recorded in [`docs/reviews/`](docs/reviews). This release has not been audited by
 an independent firm.
 
+[0.2.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.0
 [0.1.2]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.2
 [0.1.1]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.1
 [0.1.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.0

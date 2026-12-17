@@ -29,6 +29,7 @@ unsigned transaction to this runtime for evaluation and signing. See
 - [Use x402](#use-x402)
 - [Enable ProofRails](#enable-proofrails)
 - [XRPL, Smart Accounts and FAssets](#xrpl-smart-accounts-and-fassets)
+- [Delegated execution](#delegated-execution)
 - [Recovery after a crash](#recovery-after-a-crash)
 - [Security model](#security-model)
 - [Testing](#testing)
@@ -43,7 +44,7 @@ Version 0.1. Not audited by a third party.
 
 | | |
 |---|---|
-| Automated tests | **987** tests, of which **376** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
+| Automated tests | **1076** tests, of which **439** are attack tests. Run on Node 22 and 24, on Linux and Windows. `npm run count:tests` reproduces both figures |
 | Flare mainnet | Native transfer, `WNat.deposit()` and ERC-20 transfer signed and confirmed. Owner approval used once and refused after a restart. x402 payment in USD₮0 through the ProofRails facilitator, with the receipt anchored and the evidence bundle verified; duplicate request refused |
 | XRPL mainnet | Payment signed and confirmed on ledger. Over-limit amount, unlisted destination and reused idempotency key refused; cumulative limit enforced against real spend |
 | Coston2 | The same EVM paths as mainnet, plus transactions built by the live Flare MCP server: wrap, unwrap, FDC attestation request, and a Core Vault FXRP mint |
@@ -61,6 +62,7 @@ What each live test covers, and what has not been tested, is listed in
 | Contract registry | Name resolution; ABIs checked against `@flarenetwork/flare-wagmi-periphery-package` on Flare and Coston2 | Songbird and Coston not tested live |
 | EVM signing | Native, ERC-20, ERC-4626 and allowlisted contract calls | |
 | XRPL payments | Signed or prepare-only | |
+| Delegated execution | A user authorizes a capped ERC-20 budget once through the `LoopDelegation` contract; the agent spends from it with its own key. Run on Coston2. See [`docs/delegation.md`](docs/delegation.md) | Contract not audited. No ERC-4337 or ERC-7579 session keys |
 | x402 (EIP-3009) | Client compatible with `@x402/fetch` / `@x402/evm` v2 | Induced settlement failures tested against local servers only |
 | FAssets | Core Vault minting, legacy collateral reservation, redemption preparation. A Core Vault payment needs exactly one direct-minting or instruction memo, no destination tag, and minting known to be open | Redemption not executed live |
 | Smart Accounts | `0xFF` and `0xFE` memo instructions, off by default (`smartAccounts.allowInstructions`). Built from the full user operation; every call checked against policy and approved by the owner | `0xFE` requires an executor; not tested live. Instruction calls do not count against spending limits |
@@ -363,9 +365,10 @@ the server at them: `flare-agent mcp --policy <path> --store <path>`, or
 working directory. The relative paths in the examples above are for local
 testing.
 
-The server exposes 29 tools: wallet status and balances, prepare, simulate,
+The server exposes 31 tools: wallet status and balances, prepare, simulate,
 evaluate and execute, signing of transactions built by the Flare MCP server,
-x402, ProofRails, Smart Accounts, tools and workflows. It does not expose policy
+x402, ProofRails, Smart Accounts, delegated execution, tools and workflows. It
+does not expose policy
 changes, approval or rejection of approval requests, key or signer access, or
 signing of arbitrary bytes. Approvals are granted through the CLI.
 
@@ -663,6 +666,36 @@ The runtime prepares and evaluates FAssets and Smart Account operations. It does
 not act as an FAssets agent or executor. See
 [`docs/xrp-smart-accounts.md`](docs/xrp-smart-accounts.md).
 
+## Delegated execution
+
+For an app whose users should sign once and then let an agent act for them. The
+user authorizes a capped budget in the `LoopDelegation` contract. The agent runs
+the listed operations with its own executor key and never has the user's.
+
+```ts
+// The user's wallet signs these two transactions, once.
+const { grantId, transactions } = await runtime.delegations.prepareAuthorization({
+  contract, user, executor, token,
+  budget: '50000000', maxPerExecution: '10000000',
+  expiresAt, minIntervalSeconds: 86_400,
+  operations: [{ kind: 'vault_deposit', vault }],
+});
+
+// The agent, each time. Same policy, limits, approvals and audit as any action.
+await runtime.execute(
+  await runtime.delegations.prepareExecution({
+    contract, grantId, operationIndex: 0, amount: '10000000',
+  }),
+);
+```
+
+The contract enforces the budget, per-execution cap, interval, expiry,
+recipients and revocation itself, so they hold even if this runtime is bypassed
+or its key is stolen. It is a reference implementation, reviewed by the project
+but not audited by an independent firm.
+[`docs/delegation.md`](docs/delegation.md) explains what each layer protects and
+what still has to be trusted.
+
 ## Recovery after a crash
 
 A write that was signed, or reserved and possibly signed, is not assumed to have
@@ -745,6 +778,7 @@ run and requires two variables:
 ```bash
 LIVE_XRPL_EXECUTE_TESTS=true    npm run test:live
 LIVE_COSTON2_EXECUTE_TESTS=true npm run test:live
+LIVE_COSTON2_DELEGATION_TESTS=true npm run test:live   # Coston2, same funded key
 LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live
 ```
 
@@ -755,6 +789,7 @@ npm run example:basic           # Coston2 reads, dry run
 npm run example:give-agent-10   # policy example, offline
 npm run example:x402            # x402 and ProofRails against fakes; LIVE=1 for mainnet
 npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
+npm run example:delegated-loop  # Coston2, signs; needs USER_PRIVATE_KEY
 ```
 
 ## Limitations
@@ -762,6 +797,9 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 - **Flare Confidential Compute is not supported.** An experimental adapter is
   available at `flare-agent-runtime/experimental` with no compatibility
   guarantee. See [`docs/fcc.md`](docs/fcc.md).
+- **The `LoopDelegation` contract has not been audited.** A stolen executor key
+  can spend what remains of each grant on the operations the user listed. See
+  [`docs/delegation.md`](docs/delegation.md#what-still-has-to-be-trusted).
 - **The Turnkey adapter has not been tested against a live Turnkey account.**
   Its configuration and error handling are covered by unit tests.
 - **`0xFE` Smart Account instructions** require an executor to deliver the
@@ -818,6 +856,7 @@ npm run example:xrp             # Coston2 and XRPL testnet, prepare-only
 | [`docs/runbook.md`](docs/runbook.md) | Procedures for unclear payments, key compromise and rollback |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Errors and their causes |
 | [`docs/xrp-smart-accounts.md`](docs/xrp-smart-accounts.md) | XRPL, Smart Accounts and FAssets |
+| [`docs/delegation.md`](docs/delegation.md) | Delegated execution: setup, what the contract enforces, trust assumptions |
 | [`docs/proofrails.md`](docs/proofrails.md) | ProofRails receipts and evidence verification |
 | [`docs/fcc.md`](docs/fcc.md) | Status of Flare Confidential Compute support |
 | [`docs/release-checklist.md`](docs/release-checklist.md) | Release process |

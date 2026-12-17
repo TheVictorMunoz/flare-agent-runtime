@@ -52,6 +52,8 @@ is the project's own assessment; no independent firm has reviewed it.
 | 29 | Forged or substituted ProofRails evidence | Mitigated | Test |
 | 30 | Terminal control sequences in owner output | Mitigated | Test |
 | 31 | Agent edits its own policy or store | Mitigated | Test |
+| 32 | Executor exceeds a user's delegation | Prevented by the contract, which is unaudited | Test, Live |
+| 33 | Compromised executor spends the rest of a grant | Mitigated | Test |
 
 ## Details
 
@@ -363,3 +365,24 @@ Residual: the warning does not stop the server. File permissions are the
 owner's responsibility.
 
 Evidence: `tests/attack/surface-audit-2026-12.test.ts`.
+
+### 32. Executor exceeds a user's delegation
+
+The `LoopDelegation` contract checks the executor, budget, per-execution cap,
+interval, expiry, revocation, nonce and operation on every call, without this
+runtime. `tests/attack/delegation-onchain.test.ts` sends transactions signed with
+the executor's real key straight to a node; `tests/live/delegation-coston2.test.ts`
+does the same on Coston2.
+
+Residual: the contract has not been audited.
+
+### 33. Compromised executor spends the rest of a grant
+
+Whoever holds the executor key can run the operations the user listed until the
+budget is gone or the user revokes. It cannot add a recipient, name itself as
+one, redirect vault shares or deposit below the share rate the user signed. The interval, cap and expiry decide how fast it can go.
+
+Residual: loss up to the remaining budget if a listed recipient is hostile, or is
+a contract that lets anyone collect what it receives, or if a listed vault is
+malicious; and up to the signed margin (5% by default) of each deposit through
+share price manipulation.
