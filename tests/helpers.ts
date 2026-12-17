@@ -180,6 +180,13 @@ export function buildHarness(
 }
 
 /** A permissive baseline policy that individual tests narrow. */
+/** A real AssetManager reservation of zero lots, for accounting tests. */
+export const RESERVE_ZERO_LOTS = {
+  signature: 'reserveCollateral(address,uint256,uint256,address)',
+  selector: '0x275a7bfc',
+  data: '0x275a7bfc0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
+} as const;
+
 export function basePolicy(overrides: Partial<PolicyInput> = {}): PolicyInput {
   return {
     agent: { name: 'test' },

@@ -1,0 +1,17 @@
+# Run from the repository root. See README.md.
+[profile.default]
+src = "contracts"
+test = "docs/reviews/delegation/test"
+out = "node_modules/.cache/forge/out"
+cache_path = "node_modules/.cache/forge/cache"
+libs = ["node_modules"]
+remappings = ["@openzeppelin/=node_modules/@openzeppelin/"]
+solc = "0.8.39"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+
+[invariant]
+runs = 400
+depth = 150
+fail_on_revert = false

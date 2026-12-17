@@ -42,8 +42,8 @@ jobs:
     environment: release
     permissions:
       contents: write
-      # Mints the OIDC token npm exchanges for a provenance attestation. Without
-      # it `--provenance` fails rather than silently publishing unattested.
+      # Mints the OIDC token npm accepts as the publisher's identity and for the
+      # provenance attestation. Without it publishing fails.
       id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -51,7 +51,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: '22'
+          # npm trusted publishing needs npm 11.5.1 or newer, which Node 24 ships.
+          node-version: '24'
           cache: npm
           registry-url: 'https://registry.npmjs.org'
 
@@ -92,9 +93,10 @@ jobs:
 
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # No token. npm exchanges this job's OIDC identity for a short-lived one, for
+        # the repository, workflow and environment named in the package's trusted
+        # publisher settings on npmjs.com. Provenance is attached automatically.
+        run: npm publish --provenance --ignore-scripts --access public
 
       - name: Attach build artefacts to the GitHub release
         if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true

@@ -488,6 +488,16 @@ describe('secret scan (T7)', () => {
             idempotencyKey: 'xrpl-pay-1',
           },
         ],
+        delegation_get_grant: [{ contract: TOKEN, grantId: `0x${'ab'.repeat(32)}` }],
+        delegation_execute: [
+          {
+            contract: TOKEN,
+            grantId: `0x${'ab'.repeat(32)}`,
+            operationIndex: 0,
+            amount: '5',
+            idempotencyKey: 'delegated-1',
+          },
+        ],
         flare_wait_for_receipt: [{ transactionHash: `0x${'cd'.repeat(32)}`, timeoutMs: 1000 }],
         approval_list: [{}],
         approval_get: [{ id: 'apr_does_not_exist' }],

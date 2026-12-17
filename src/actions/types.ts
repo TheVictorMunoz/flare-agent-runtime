@@ -19,6 +19,7 @@ import type {
   RiskClass,
   SettlementDomain,
 } from '../core/types.js';
+import type { DelegatedOperation, DelegationMechanismId } from '../delegation/mechanism.js';
 
 export interface ActionBase {
   /** Discriminator. */
@@ -241,6 +242,11 @@ export interface FAssetAction extends EvmActionBase {
   /** Base units of FXRP implied by `lots`, for spend accounting. */
   readonly amount: string;
   readonly agentVault?: Address;
+  /**
+   * Address nominated to finish the operation, which may collect the native value
+   * attached for it. Absent when the calldata names none.
+   */
+  readonly executor?: Address;
   readonly signature: string;
   readonly selector: Hex;
   readonly data: Hex;
@@ -260,6 +266,36 @@ export interface SmartAccountAction extends EvmActionBase {
   readonly data: Hex;
   readonly value: string;
   readonly targets: readonly Address[];
+}
+
+/**
+ * One execution under a user's on-chain delegation (see `src/delegation/`).
+ *
+ * The tokens belong to `grantor`, not to this agent. `grantId`,
+ * `operationIndex`, `amount` and `nonce` are bound to the signed calldata by
+ * `assertActionConsistent`. The other fields describe the grant; the engine
+ * refuses the action unless they match what the runtime reads from chain.
+ */
+export interface DelegatedExecuteAction extends EvmActionBase {
+  readonly type: 'delegated_execute';
+  readonly mechanism: DelegationMechanismId;
+  /** The delegation contract the executor calls. */
+  readonly contract: Address;
+  readonly grantId: Hex;
+  readonly grantor: Address;
+  readonly token: Address;
+  /** Base units of `token`. Decimal string. */
+  readonly amount: string;
+  readonly decimals?: number;
+  readonly symbol?: string;
+  readonly operationIndex: number;
+  /** The call the contract makes for this operation. */
+  readonly operation: DelegatedOperation;
+  /** Grant nonce, not the account nonce. */
+  readonly nonce: string;
+  readonly signature: string;
+  readonly selector: Hex;
+  readonly data: Hex;
 }
 
 /** An invocation of a Flare Confidential Compute extension. */
@@ -287,6 +323,7 @@ export type AgentAction =
   | XrplPaymentAction
   | FAssetAction
   | SmartAccountAction
+  | DelegatedExecuteAction
   | FccAction;
 
 export type AgentActionType = AgentAction['type'];
@@ -308,6 +345,7 @@ export const VALUE_MOVING_ACTIONS: ReadonlySet<AgentActionType> = new Set<AgentA
   'fasset_execute_minting',
   'fasset_redeem',
   'smart_account_execute',
+  'delegated_execute',
 ]);
 
 export function isEvmAction(action: AgentAction): action is EvmAction {

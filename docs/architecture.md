@@ -57,6 +57,7 @@ src/
   smart-accounts/  MasterAccountController reads, memo instruction encoding
   fassets/         AssetManager discovery, minting and redemption preparation
   fcc/             experimental TEE proxy adapter (not supported)
+  delegation/      delegated execution: grant reads, codec, unsigned user transactions
   tools/           tool registry with risk classification
   workflow/        persisted cross-chain workflow engine
   mcp/             MCP server (agent interface)
@@ -101,6 +102,7 @@ vault_deposit    vault_withdraw  vault_redeem
 x402_payment     xrpl_payment
 fasset_reserve_collateral  fasset_execute_minting  fasset_redeem
 smart_account_execute      fcc_invoke
+delegated_execute
 ```
 
 Each action carries the fields policy needs. `contract_call` carries the decoded
@@ -117,6 +119,12 @@ marked `undecodable` and denied unless `contracts.allowUndecodable: true`.
 Raw ERC-4626 calldata on a vault listed in `contracts.allow` becomes a typed
 vault action, priced with the asset and decimals read from chain. `mint` stays
 a `contract_call`, because its amount is in shares.
+
+`delegated_execute` is one execution under a user's on-chain grant (see
+[`delegation.md`](delegation.md)). `runtime.delegations` builds it; it has no
+execution path of its own. `assertActionConsistent` binds it to its calldata, the
+runtime reads the grant into the evaluation context, and the engine applies the
+asset, recipient, contract and spending rules to the token that moves.
 
 ## Action hash
 

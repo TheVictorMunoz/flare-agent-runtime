@@ -162,6 +162,31 @@ export {
   userOperationInputSchema,
 } from './smart-accounts/user-operation-input.js';
 
+export { Delegations } from './delegation/index.js';
+export type {
+  AuthorizationInput,
+  DelegatedOperationInput,
+  ExecutionInput,
+  PreparedAuthorization,
+  UserTransaction,
+} from './delegation/index.js';
+export { LOOP_EXECUTE_SIGNATURE, VAULT_DEPOSIT_SIGNATURE } from './delegation/mechanism.js';
+export type {
+  DelegatedExecutionArgs,
+  DelegatedOperation,
+  DelegationMechanism,
+  DelegationMechanismId,
+  DelegationState,
+} from './delegation/mechanism.js';
+export {
+  LOOP_DELEGATION_ABI,
+  LOOP_DELEGATION_ADDRESS,
+  LOOP_DELEGATION_BYTECODE,
+  LOOP_DELEGATION_CODE_HASH,
+  LOOP_DELEGATION_DEPLOYER,
+  LOOP_DELEGATION_DEPLOY_DATA,
+} from './delegation/loop-artifact.js';
+
 export { FAssets, ASSET_MANAGER_ABI, KNOWN_CORE_VAULT_ADDRESSES } from './fassets/index.js';
 export type {
   FAssetSettings,

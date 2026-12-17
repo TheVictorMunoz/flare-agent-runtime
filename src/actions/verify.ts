@@ -14,13 +14,16 @@
  * refuses any disagreement. It runs in `authorize()` before evaluation.
  */
 
-import { decodeFunctionData, parseAbi, toFunctionSelector, type Abi } from 'viem';
+import { decodeFunctionData, parseAbi, toFunctionSelector, type Abi, type AbiFunction } from 'viem';
 import { UnsupportedActionError } from '../core/errors.js';
 import { isFlareNetworkName, networkConfig, networkForChainId } from '../flare/chains.js';
 import { ASSET_MANAGER_ABI } from '../fassets/abi.js';
 import { ASSET_MANAGER_BUILDER_ABI } from '../flare/protocol-abi.js';
 import { readRedeemerUnderlyingAddress } from '../fassets/underlying-address.js';
+import { DELEGATED_EXECUTION_SELECTORS, DELEGATION_MECHANISMS } from '../delegation/mechanism.js';
+import { MASTER_ACCOUNT_CONTROLLER_ABI } from '../smart-accounts/abi.js';
 import { CANONICAL_UINT, ERC4626_ABI, receiversOf, tryDecodeCalldata } from './normalize.js';
+import type { Address } from '../core/types.js';
 import type { AgentAction, EvmAction } from './types.js';
 
 function refuse(message: string, details: Record<string, string> = {}): never {
@@ -148,17 +151,15 @@ function assertFAsset(
       data: action.data,
     }) as typeof decoded;
   } catch {
-    // Calldata that is not an AssetManager call is not refused here: existing
-    // accounting fixtures use placeholder calldata, and the selector is still
-    // bound to the bytes above. Binding `signature` for this case is a recorded
-    // residual in docs/reviews/battle/T8.md.
-    return;
+    // Anything else would reach the signer under the FAssets rules only: a token
+    // transfer or a delegated execution, with its recipient and amount unseen.
+    return refuse('calldata is not an AssetManager call');
   }
-  if (
-    !expected.includes(decoded.functionName) ||
-    !action.signature.startsWith(`${decoded.functionName}(`)
-  ) {
+  if (!expected.includes(decoded.functionName)) {
     refuse(`calldata calls ${decoded.functionName}, not ${expected.join(' or ')}`);
+  }
+  if (selectorOf(action.signature) !== lower(action.selector)) {
+    refuse('signature does not hash to the calldata selector', { signature: action.signature });
   }
   if (decoded.functionName === 'redeemAmount') {
     // Amount-based redemption: the calldata carries UBA, which is what policy
@@ -176,6 +177,13 @@ function assertFAsset(
     if (lots !== undefined && String(lots) !== action.lots) {
       refuse('stated lots do not match the calldata');
     }
+    // What a lot is worth is on chain; the runtime fills that in. Never nothing.
+    if (lots !== undefined && lots !== 0n && action.amount === '0') {
+      refuse('stated amount is zero for a non-zero number of lots');
+    }
+  }
+  if (lower(action.executor) !== lower(fassetExecutorOf(decoded))) {
+    refuse('stated executor does not match the calldata');
   }
   if (action.type === 'fasset_redeem') {
     // Policy checks the XRPL address the redemption pays out to (T-redeem). It
@@ -191,6 +199,66 @@ function assertFAsset(
     if (payout !== action.redeemerUnderlyingAddress) {
       refuse('stated redeemer address does not match the calldata');
     }
+  }
+}
+
+/** The executor an AssetManager call nominates, or undefined for none. */
+export function fassetExecutorOf(decoded: {
+  functionName: string;
+  args: readonly unknown[];
+}): Address | undefined {
+  const index = { reserveCollateral: 3, redeem: 2, redeemAmount: 2 }[decoded.functionName];
+  const executor = index === undefined ? undefined : (decoded.args[index] as Address);
+  return executor === undefined || /^0x0{40}$/.test(executor) ? undefined : executor;
+}
+
+/** State-changing functions of the MasterAccountController, by selector. */
+const CONTROLLER_SELECTORS: ReadonlySet<string> = new Set(
+  MASTER_ACCOUNT_CONTROLLER_ABI.filter(
+    (item) => item.type === 'function' && item.stateMutability === 'payable',
+  ).map((item) => toFunctionSelector(item as AbiFunction).toLowerCase()),
+);
+
+function assertSmartAccount(action: Extract<AgentAction, { type: 'smart_account_execute' }>): void {
+  assertCalldataShape(action);
+  if (selectorOf(action.signature) !== lower(action.selector)) {
+    refuse('signature does not hash to the calldata selector');
+  }
+  // Policy sees only the contract and function of this type, so it must not be
+  // able to carry a call whose recipient or amount other rules would check.
+  if (!CONTROLLER_SELECTORS.has(lower(action.selector))) {
+    refuse('calldata is not a MasterAccountController call', { signature: action.signature });
+  }
+  let decoded: { functionName: string; args: readonly unknown[] };
+  try {
+    decoded = decodeFunctionData({
+      abi: MASTER_ACCOUNT_CONTROLLER_ABI as Abi,
+      data: action.data,
+    }) as typeof decoded;
+  } catch {
+    return refuse('calldata does not decode as a MasterAccountController call');
+  }
+  // The owner is shown this account when asked to approve.
+  if (decoded.args[decoded.functionName === 'reserveCollateral' ? 0 : 1] !== action.xrplAccount) {
+    refuse('stated XRPL account does not match the calldata');
+  }
+}
+
+/** What the executor signs, re-derived from the calldata. The grant itself is checked by policy. */
+function assertDelegatedExecute(action: Extract<AgentAction, { type: 'delegated_execute' }>): void {
+  assertCalldataShape(action);
+  const mechanism = Object.hasOwn(DELEGATION_MECHANISMS, action.mechanism)
+    ? DELEGATION_MECHANISMS[action.mechanism]
+    : refuse(`unknown delegation mechanism ${String(action.mechanism)}`);
+  if (action.signature !== mechanism.executeSignature) {
+    refuse(`signature is not ${mechanism.executeSignature}`, { signature: action.signature });
+  }
+  const signed = mechanism.decodeExecution(action.data);
+  if (lower(signed.grantId) !== lower(action.grantId)) {
+    refuse('stated grant does not match the calldata');
+  }
+  for (const field of ['operationIndex', 'amount', 'nonce'] as const) {
+    if (signed[field] !== action[field]) refuse(`stated ${field} does not match the calldata`);
   }
 }
 
@@ -229,6 +297,17 @@ export function assertActionConsistent(action: AgentAction): void {
     }
   }
 
+  // One way in for a delegated execution, whatever type claims to carry it. The
+  // engine refuses a contract_call that does, with directions.
+  if (
+    action.type !== 'delegated_execute' &&
+    action.type !== 'contract_call' &&
+    'selector' in action &&
+    DELEGATED_EXECUTION_SELECTORS.has(lower(action.selector))
+  ) {
+    refuse(`a ${action.type} action cannot carry a delegated execution`);
+  }
+
   switch (action.type) {
     case 'contract_call':
       return assertContractCall(action);
@@ -241,11 +320,9 @@ export function assertActionConsistent(action: AgentAction): void {
     case 'fasset_redeem':
       return assertFAsset(action);
     case 'smart_account_execute':
-      assertCalldataShape(action);
-      if (selectorOf(action.signature) !== lower(action.selector)) {
-        refuse('signature does not hash to the calldata selector');
-      }
-      return;
+      return assertSmartAccount(action);
+    case 'delegated_execute':
+      return assertDelegatedExecute(action);
     case 'x402_payment': {
       // The signed EIP-712 domain uses `chainId`; policy reads `caip2` and
       // `network`. All three must name the same chain (T8, finding 3).

@@ -8,7 +8,15 @@
  */
 
 import { createServer, type Server } from 'node:http';
-import { encodeAbiParameters, encodeErrorResult, parseAbi, toFunctionSelector } from 'viem';
+import { ASSET_MANAGER_ABI } from '../../src/fassets/abi.js';
+import {
+  encodeAbiParameters,
+  encodeErrorResult,
+  encodeFunctionData,
+  parseAbi,
+  toFunctionSelector,
+  toFunctionSignature,
+} from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeAction } from '../../src/actions/normalize.js';
 import {
@@ -32,6 +40,7 @@ import {
   basePolicy,
   buildHarness,
 } from '../helpers.js';
+import { LOOP, actionFor, state } from '../delegation-fixture.js';
 
 const GATE: Address = '0x6666666666666666666666666666666666666666';
 const XRPL_ACCOUNT = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
@@ -57,6 +66,8 @@ function gatedPolicy(overrides: Partial<PolicyInput> = {}): PolicyInput {
       allowedDestinations: [XRPL_DESTINATION, XRPL_ACCOUNT],
     },
     fcc: { enabled: true },
+    // A delegation contract is never covered by the default.
+    contracts: { default: 'allow', allow: [{ address: LOOP, methods: ['*'] }] },
     ...overrides,
   });
 }
@@ -66,6 +77,44 @@ function call(signature: string): { signature: string; selector: Hex; data: Hex 
   const selector = toFunctionSelector(signature);
   return { signature, selector, data: selector };
 }
+
+function fassetCall(name: string, args: readonly unknown[]) {
+  const fragment = ASSET_MANAGER_ABI.find((item) => item.name === name)!;
+  const data = encodeFunctionData({ abi: [fragment], args } as never);
+  return {
+    signature: toFunctionSignature(fragment as never),
+    selector: data.slice(0, 10) as Hex,
+    data,
+  };
+}
+
+const ZERO = `0x${'00'.repeat(32)}` as Hex;
+const NOBODY = `0x${'00'.repeat(20)}`;
+const MINTING_PROOF = {
+  merkleProof: [],
+  data: {
+    attestationType: ZERO,
+    sourceId: ZERO,
+    votingRound: 0n,
+    lowestUsedTimestamp: 0n,
+    requestBody: { transactionId: ZERO, inUtxo: 0n, utxo: 0n },
+    responseBody: {
+      blockNumber: 0n,
+      blockTimestamp: 0n,
+      sourceAddressHash: ZERO,
+      sourceAddressesRoot: ZERO,
+      receivingAddressHash: ZERO,
+      intendedReceivingAddressHash: ZERO,
+      spentAmount: 0n,
+      intendedSpentAmount: 0n,
+      receivedAmount: 0n,
+      intendedReceivedAmount: 0n,
+      standardPaymentReference: ZERO,
+      oneToOne: true,
+      status: 0,
+    },
+  },
+};
 
 const evm = { domain: 'evm', network: 'coston2', chainId: 114 } as const;
 
@@ -164,7 +213,7 @@ const VALUE_MOVING: Record<string, AgentAction> = {
     lots: '1',
     amount: '10000000',
     agentVault: ALICE,
-    ...call('reserveCollateral(address,uint256,uint256,address)'),
+    ...fassetCall('reserveCollateral', [ALICE, 1n, 0n, NOBODY]),
     value: '0',
   },
   fasset_execute_minting: {
@@ -174,7 +223,7 @@ const VALUE_MOVING: Record<string, AgentAction> = {
     fAsset: USDT0,
     lots: '1',
     amount: '10000000',
-    ...call('executeMinting(bytes,uint256)'),
+    ...fassetCall('executeMinting', [MINTING_PROOF, 1n]),
     value: '0',
   },
   fasset_redeem: {
@@ -184,7 +233,7 @@ const VALUE_MOVING: Record<string, AgentAction> = {
     fAsset: USDT0,
     lots: '1',
     amount: '10000000',
-    ...call('redeem(uint256,string,address)'),
+    ...fassetCall('redeem', [1n, XRPL_ACCOUNT, NOBODY]),
     value: '0',
     redeemerUnderlyingAddress: XRPL_ACCOUNT,
   },
@@ -194,10 +243,16 @@ const VALUE_MOVING: Record<string, AgentAction> = {
     masterAccountController: VAULT,
     xrplAccount: XRPL_ACCOUNT,
     personalAccount: ALICE,
-    ...call('executeTransaction(bytes32,string)'),
+    signature: 'reserveCollateral(string,bytes32,bytes32)',
+    selector: toFunctionSelector('reserveCollateral(string,bytes32,bytes32)'),
+    data: encodeFunctionData({
+      abi: parseAbi(['function reserveCollateral(string a, bytes32 b, bytes32 c)']),
+      args: [XRPL_ACCOUNT, ZERO, ZERO],
+    }),
     value: '0',
     targets: [],
   },
+  delegated_execute: actionFor(),
 };
 
 const PAID_FCC: AgentAction = {
@@ -216,7 +271,8 @@ async function decisionsFor(action: AgentAction, policy: PolicyInput = gatedPoli
   const chain = new ScriptedChainReader();
   const { wallet } = buildHarness(policy, { preconditionReader: chain });
   // The runtime supplies the agent's own address; ALICE is the agent here.
-  const context = { selfEvmAddress: ALICE };
+  // So does the grant behind a delegated execution.
+  const context = { selfEvmAddress: ALICE, delegation: state };
   const holding = await wallet.evaluate(action, context);
   chain.answer = ABI_FALSE;
   const lapsed = await wallet.evaluate(action, context);

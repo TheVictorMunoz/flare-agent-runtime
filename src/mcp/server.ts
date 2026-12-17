@@ -370,6 +370,59 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }),
   );
 
+  // ------------------------------------------------- delegated execution ---
+
+  const grantIdSchema = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'must be a 32-byte 0x grant id');
+
+  server.registerTool(
+    'delegation_get_grant',
+    {
+      title: 'Read a delegation grant',
+      description:
+        'Read what a user authorized this agent to do through a delegation contract: token, allowed operations with their index, per-execution limit, remaining budget, next execution time, expiry and whether it was revoked. Fails when the contract is not one this runtime recognises. Never signs.',
+      inputSchema: { contract: addressSchema, grantId: grantIdSchema },
+    },
+    async ({ contract, grantId }) =>
+      guard(() => runtime.delegations.readGrant(contract as Address, grantId as Hex)),
+  );
+
+  server.registerTool(
+    'delegation_execute',
+    {
+      title: 'Execute under a delegation grant',
+      description:
+        'Run one operation a user already authorized on chain, with the tokens of that user, through the full pipeline: read the grant, simulate, evaluate policy, reserve limits, sign with this wallet as executor, broadcast and wait. The recipient is fixed by the grant and cannot be chosen here.',
+      inputSchema: {
+        contract: addressSchema,
+        grantId: grantIdSchema,
+        operationIndex: z.number().int().min(0).max(255),
+        amount: amountSchema.describe('Base units of the grant token'),
+        taskId: safeTextSchema.optional(),
+        idempotencyKey: safeTextSchema
+          .optional()
+          .describe('Reuse across retries so the same intent cannot run twice'),
+        approvalId: safeTextSchema
+          .optional()
+          .describe('Redeem an owner approval for this exact action'),
+      },
+    },
+    async ({ contract, grantId, operationIndex, amount, taskId, idempotencyKey, approvalId }) =>
+      guard(async () => {
+        const action = await runtime.delegations.prepareExecution({
+          contract: contract as Address,
+          grantId: grantId as Hex,
+          operationIndex,
+          amount,
+          ...(taskId ? { taskId } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
+        return runtime.execute(action, {
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(approvalId ? { approvalId } : {}),
+        });
+      }),
+  );
+
   server.registerTool(
     'xrpl_evaluate_payment',
     {

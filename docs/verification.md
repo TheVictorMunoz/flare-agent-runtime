@@ -43,6 +43,12 @@ LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live --
 | `fassets-mint.test.ts` | FXRP mint through the legacy collateral reservation path: reservation, XRPL payment, FXRP received | 2026-10-04 |
 | `smart-account-memo.test.ts` | An `0xFF` user operation built by this runtime, executed through FAssets direct minting | 2026-10-05 |
 | `preconditions-coston2.test.ts` | Policy preconditions read from a real contract, the FXRP AssetManager's ERC-165 `supportsInterface`: a precondition that returns `true` allows a native transfer, one that returns `false` denies it, and one pointed at an address with no code denies it. No signer; evaluation only | 2026-12-08 |
+| `delegation-coston2.test.ts` | Delegated execution. A user authorized a capped WC2FLR budget with two transactions; the runtime, holding only a separate executor key, then ran two transfers and one ERC-4626 deposit with no further user transaction. The executor key was then used directly, with this runtime bypassed: over the per-execution cap, a replayed nonce, an unlisted operation, a deposit after the vault's share price was doubled, over the budget, a direct `transferFrom`, and an execution after revocation were each broadcast and reverted on chain, with the contract's own error confirmed for every `executeLoop` refusal. The vault was a test contract | 2026-12-17 |
+
+`delegation-coston2.test.ts` and `examples/delegated-loop` last ran against
+`LOOP_DELEGATION_ADDRESS` on Coston2,
+`0x09436efc6977e2D8dDC1D04CEd2931A6168935d5`. The contract has not been audited by
+an independent firm and is not deployed on Flare mainnet by this project.
 
 Flare removed payment-reference provider wallets from the Coston2
 MasterAccountController on 2026-12-03 (`getXrplProviderWallets()` reverts with
@@ -89,6 +95,8 @@ Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.
 - x402 settlement faults from a real counterparty (only local servers have been
   used).
 - The Turnkey signer adapter.
+- Delegated execution: expiry, interval, hostile tokens and vaults, and races
+  between executions (local EVM only).
 - `0xFE` Smart Account instructions.
 - The XRPL reconciliation of a payment that never reached the ledger.
 - Policy behaviour on Songbird and Coston.
@@ -100,6 +108,10 @@ Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.
 ## Not tested
 
 - FAssets redemption on any network.
+- Delegated execution on Flare mainnet. FXRP, WNat and the Firelight stXRP vault
+  were exercised only on a local fork of mainnet state.
+- The Flare mainnet signing suites since 0.1.2. The 0.2.0 changes to action checks
+  were run on Coston2 only.
 - FXRP payment-window expiry.
 - Flare Confidential Compute (not supported; see [`fcc.md`](fcc.md)).
 - A malicious RPC endpoint, and chain reorganisations.

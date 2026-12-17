@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeAction } from '../../src/actions/normalize.js';
-import { ALICE, BOB, MALLORY, USDT0, basePolicy, buildHarness } from '../helpers.js';
+import {
+  ALICE,
+  BOB,
+  MALLORY,
+  USDT0,
+  RESERVE_ZERO_LOTS,
+  basePolicy,
+  buildHarness,
+} from '../helpers.js';
 
 const XRPL_ACCOUNT = 'rEhh6f9rj5UUBhFzGGaxS5zYU2CCqKFXBC';
 const XRPL_DESTINATION = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
 const ASSET_MANAGER = '0x5555555555555555555555555555555555555555' as const;
 const FASSET = '0x6666666666666666666666666666666666666666' as const;
-const FASSET_DATA = '0x12345678' as const;
 
 /**
  * B3 adversarial probes, from the independent review on 2026-08-10.
@@ -151,9 +158,7 @@ describe('attack: FAsset native value accounting', () => {
       fAsset: FASSET,
       lots: '0',
       amount: '0',
-      signature: 'reserveCollateral(uint256)',
-      selector: '0x12345678',
-      data: FASSET_DATA,
+      ...RESERVE_ZERO_LOTS,
       value: '1000000000000000000',
     });
     const spend = grant.spendId ? await store.getSpend(grant.spendId) : undefined;
@@ -165,7 +170,7 @@ describe('attack: FAsset native value accounting', () => {
     expect(native?.assetAmount).toBe('1000000000000000000');
     await wallet.signEvmTransaction(grant, {
       to: ASSET_MANAGER,
-      data: FASSET_DATA,
+      data: RESERVE_ZERO_LOTS.data,
       value: 1_000_000_000_000_000_000n,
       chainId: 114,
       gas: 21_000n,

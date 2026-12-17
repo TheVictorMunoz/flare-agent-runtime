@@ -17,6 +17,7 @@ import { normalizeContractCall } from '../../src/actions/normalize.js';
 import type { AgentAction, XrplPaymentAction } from '../../src/actions/types.js';
 import { PolicyDeniedError, UnsupportedActionError } from '../../src/core/errors.js';
 import type { Address } from '../../src/core/types.js';
+import { ASSET_MANAGER_ABI } from '../../src/fassets/abi.js';
 import { encodeDirectMintingMemo } from '../../src/fassets/direct-minting.js';
 import {
   ASSET_MANAGER_BUILDER_ABI,
@@ -268,5 +269,55 @@ describe('redemption payout address', () => {
     } else {
       expect(grant.evaluation.decision).not.toBe('DENY');
     }
+  });
+});
+
+describe('the executor nominated in an FAssets call', () => {
+  const ZERO: Address = '0x0000000000000000000000000000000000000000';
+  const reserve = (executor: Address, stated?: Address) => {
+    const data = encodeFunctionData({
+      abi: ASSET_MANAGER_ABI,
+      functionName: 'reserveCollateral',
+      args: [ALICE, 1n, 0n, executor],
+    });
+    return {
+      type: 'fasset_reserve_collateral',
+      domain: 'evm',
+      network: 'coston2',
+      chainId: 114,
+      assetManager: ASSET_MANAGER,
+      fAsset: '0x0b6A3645c240605887a5532109323A3E12273dc7',
+      lots: '1',
+      amount: '10000000',
+      value: '100',
+      signature: 'reserveCollateral(address,uint256,uint256,address)',
+      selector: data.slice(0, 10),
+      data,
+      ...(stated ? { executor: stated } : {}),
+    } as unknown as AgentAction;
+  };
+
+  it('must be nobody, this wallet or a listed recipient', async () => {
+    const { wallet } = buildHarness(basePolicy());
+    const context = { selfEvmAddress: ALICE };
+    await wallet.authorize(reserve(ZERO), context);
+    await wallet.authorize(reserve(ALICE, ALICE), context);
+    await expect(wallet.authorize(reserve(MALLORY, MALLORY), context)).rejects.toThrow(
+      /neither this agent's wallet nor on recipients.allow/,
+    );
+  });
+
+  it('cannot be left out of the action or misstated', async () => {
+    const { wallet } = buildHarness(basePolicy());
+    for (const action of [reserve(MALLORY), reserve(MALLORY, ALICE), reserve(ZERO, ALICE)]) {
+      await expect(wallet.authorize(action)).rejects.toThrow(/executor does not match/);
+    }
+  });
+
+  it('cannot state no amount for a lot', async () => {
+    const { wallet } = buildHarness(basePolicy());
+    await expect(
+      wallet.authorize({ ...reserve(ZERO), amount: '0' } as AgentAction),
+    ).rejects.toThrow(/amount is zero/);
   });
 });

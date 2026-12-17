@@ -66,6 +66,8 @@ export function encodeEvmAction(action: EvmAction): { to: Address; data: Hex; va
         data: action.data,
         value: BigInt(action.value),
       };
+    case 'delegated_execute':
+      return { to: action.contract, data: action.data, value: 0n };
     default: {
       const exhaustive: never = action;
       throw new Error(`Unhandled EVM action: ${JSON.stringify(exhaustive)}`);
