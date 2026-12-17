@@ -267,7 +267,7 @@ describe('over MCP', () => {
 });
 
 describe('concurrent execution', () => {
-  it('signs one of two identical executions and refuses the other', async () => {
+  const prepared = async () => {
     const runtime = await runtimeWith();
     const { recipient, grantId } = await c.authorize(executor.address);
     const action = await runtime.delegations.prepareExecution({
@@ -276,16 +276,44 @@ describe('concurrent execution', () => {
       operationIndex: 0,
       amount: 40n,
     });
+    return { runtime, recipient, grantId, action };
+  };
+
+  it('moves one amount when the same execution is started twice', async () => {
+    const { runtime, recipient, action } = await prepared();
     const results = await Promise.allSettled([runtime.execute(action), runtime.execute(action)]);
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find(
-      (result) => result.status === 'rejected',
-    ) as PromiseRejectedResult;
-    // In flight, or already mined and so at a used nonce, depending on timing.
-    expect(
-      rejected.reason instanceof ReconciliationRequiredError ||
-        (rejected.reason instanceof PolicyDeniedError && /nonce/i.test(rejected.reason.message)),
-    ).toBe(true);
+    const confirmed = results.filter(
+      (result) => result.status === 'fulfilled' && result.value.status === 'confirmed',
+    );
+    expect(confirmed).toHaveLength(1);
+    expect(await c.balance(recipient)).toBe(40n);
+  });
+
+  it('refuses to sign the same execution while the first is in flight', async () => {
+    const { runtime, recipient, action } = await prepared();
+    const simulation = await runtime.simulate(action);
+    const options = { waitForReceipt: false, simulation };
+    await c.test.setAutomine(false);
+    await c.test.setIntervalMining({ interval: 0 });
+    try {
+      expect((await runtime.execute(action, options)).status).toBe('submitted');
+      await expect(runtime.execute(action, options)).rejects.toThrow(ReconciliationRequiredError);
+    } finally {
+      await c.test.mine({ blocks: 1 });
+      await c.test.setIntervalMining({ interval: 1 });
+      await c.test.setAutomine(true);
+    }
+    expect(await c.balance(recipient)).toBe(40n);
+  });
+
+  it('reverts the same execution when its grant was read before the first was mined', async () => {
+    const { runtime, recipient, grantId, action } = await prepared();
+    const simulation = await runtime.simulate(action);
+    const stale = await runtime.delegations.readGrant(c.loop, grantId);
+    expect((await runtime.execute(action)).status).toBe('confirmed');
+    // What a slow process holds: checks that were true when it made them.
+    vi.spyOn(runtime.delegations, 'readGrant').mockResolvedValueOnce(stale);
+    expect((await runtime.execute(action, { simulation })).status).toBe('failed');
     expect(await c.balance(recipient)).toBe(40n);
   });
 

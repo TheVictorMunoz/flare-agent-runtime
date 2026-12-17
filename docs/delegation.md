@@ -212,7 +212,7 @@ because the user is about to give that address an allowance.
   one was mined is a second execution. With the key it is refused.
 - **The executor pays gas** and needs FLR or C2FLR.
 - **Check `status`, not only that `execute` returned.** A transaction that was mined
-  and reverted resolves with `status: 'failed'`. Two different executions signed for
+  and reverted resolves with `status: 'failed'`. Two executions signed for
   the same grant nonce end this way: the chain accepts one and reverts the other.
 - **An approval is bound to one grant nonce.** If another execution runs first,
   request a new approval.
