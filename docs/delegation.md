@@ -4,7 +4,8 @@ A user authorizes an agent once, on chain. The agent then repeats a fixed set of
 ERC-20 operations from the user's balance, without another user signature and
 without the user's key.
 
-**Status:** new, tested on Coston2, reviewed by the project
+**Status:** new, deployed and tested on Flare mainnet (transfers) and Coston2
+(transfers and vault deposits), reviewed by the project
 ([`reviews/delegation/`](reviews/delegation/README.md)), not audited by an
 independent firm. Do not use it with funds that matter until it has been.
 
