@@ -40,7 +40,7 @@ unsigned transaction to this runtime for evaluation and signing. See
 
 ## Status
 
-Version 0.1. Not audited by a third party.
+Version 0.2. Not audited by a third party.
 
 | | |
 |---|---|
