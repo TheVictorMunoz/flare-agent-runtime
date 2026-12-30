@@ -10,7 +10,20 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-17
+## [0.2.1] - 2026-12-30
+
+The first published release with the 0.2.0 changes below. 0.2.0 was tagged but
+never reached npm: the release gate's `npm audit` check stopped it on two new
+dependency advisories.
+
+### Fixed
+
+- hono 4.13.28 (GHSA-fchq-xxfc-3c5m, low). hono comes in through
+  `@modelcontextprotocol/sdk`; the advisory is in its AWS Lambda adapter, which this
+  package does not use.
+- minimatch 11.0.31 (GHSA-p9q2-3w37-w9wr, moderate), a development dependency only.
+
+## [0.2.0] - 2026-12-17 (not published to npm)
 
 ### Security
 
@@ -338,6 +351,7 @@ Defects found by internal review before this release, and their fixes, are
 recorded in [`docs/reviews/`](docs/reviews). This release has not been audited by
 an independent firm.
 
+[0.2.1]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.1
 [0.2.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.0
 [0.1.2]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.2
 [0.1.1]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.1
