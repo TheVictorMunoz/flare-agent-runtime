@@ -10,6 +10,12 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
+### Documentation
+
+- `LoopDelegation` is deployed on Flare mainnet at `LOOP_DELEGATION_ADDRESS`, with
+  its source verified on the Flare and Coston2 explorers. A live mainnet run is
+  recorded in `docs/verification.md`.
+
 ## [0.2.1] - 2026-12-30
 
 The first published release with the 0.2.0 changes below. 0.2.0 was tagged but

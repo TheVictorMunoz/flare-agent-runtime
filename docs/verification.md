@@ -48,7 +48,41 @@ LIVE_X402_MAINNET_TESTS=true FLARE_AGENT_ALLOW_MAINNET=true npm run test:live --
 `delegation-coston2.test.ts` and `examples/delegated-loop` last ran against
 `LOOP_DELEGATION_ADDRESS` on Coston2,
 `0x09436efc6977e2D8dDC1D04CEd2931A6168935d5`. The contract has not been audited by
-an independent firm and is not deployed on Flare mainnet by this project.
+an independent firm.
+
+### Delegated execution on Flare mainnet, 2026-12-30
+
+`LoopDelegation` was deployed on Flare mainnet at the same address
+([deployment](https://flare-explorer.flare.network/tx/0x299cc9211eb22b313af9997f221b5a46f508dfeafece3cc0dff4bf32260f26a6)),
+and its source is verified on the Flare and Coston2 explorers. The run used the
+published `flare-agent-runtime@0.2.1` from npm, real WFLR and a fresh executor key:
+
+- The deployed code hash matched `LOOP_DELEGATION_CODE_HASH` in the package.
+- The user authorized a 0.5 WFLR budget, at most 0.2 per execution, to one fixed
+  recipient, with two transactions
+  ([approve](https://flare-explorer.flare.network/tx/0xeb047a6e92b3fed4c207a2e0365795f65c593e24ebb95f1202ca1ce5dd63c1aa),
+  [authorize](https://flare-explorer.flare.network/tx/0xe521ef44755455ae3ce33eff5abe69ba6e6fbb1ddcf9af34215f5ff5fa1963a0)).
+- The runtime ran two 0.1 WFLR transfers with no user transaction
+  ([1](https://flare-explorer.flare.network/tx/0xb96e6109745287b824cef092b8aa6efce44c6148fe0bbc48da4fcf11e3f8a04e),
+  [2](https://flare-explorer.flare.network/tx/0xfee9bc312e55069f789e77225b5f93ad948c4e1c33efea430a01c9122621b94a)).
+- The executor key, used directly with the runtime bypassed, was refused on chain
+  with the contract's own error for: over the per-execution cap
+  ([AmountOutOfBounds](https://flare-explorer.flare.network/tx/0x4cbc4ef261e1db7f09c994637f2a7ca0f955a303588feb878eb137c1fdfd0b97)),
+  a replayed nonce ([BadNonce](https://flare-explorer.flare.network/tx/0xf22b100f805f99530382fe0f90a571a8f40c08b61dbb890002c3093e1310e231)),
+  an unlisted operation ([InvalidOperation](https://flare-explorer.flare.network/tx/0xaf6a340d186beff951a08ef8b25f464cd5ec9559f4111cf0cc6bd29f65e85113)),
+  over the budget after a permitted 0.2 run
+  ([success](https://flare-explorer.flare.network/tx/0x1055ca5ae1bfbe9caf4ca5d8b3420c8060b11b941803d5cf199b96fd1342060b),
+  [BudgetExceeded](https://flare-explorer.flare.network/tx/0x3767bd3f294e80e746881572f44925caa58579bda71f7dfe9a9e0df78f8cf392)),
+  and a direct `transferFrom` of the user's WFLR
+  ([reverted](https://flare-explorer.flare.network/tx/0xffad453eb35e244ac256fbfe3dd696f497547c192ab2cc1950e712deddefe54a)).
+  The recipient received exactly 0.4 WFLR and the executor none.
+- After the user revoked the grant and cleared the allowance
+  ([revoke](https://flare-explorer.flare.network/tx/0x0391163da65c9e14f644489e2fcf285e5cfd07b76aa2ca40a41a1a849a9f27a1)),
+  the runtime refused to execute and the executor key was refused on chain
+  ([GrantRevoked](https://flare-explorer.flare.network/tx/0xe1617ebb95994d03c639cba01dbe8798b35d7f2957ca51b66d13ae89fa9196ee)).
+
+Only the transfer operation ran on mainnet; ERC-4626 deposits ran on Coston2 and on
+a fork of mainnet state.
 
 Flare removed payment-reference provider wallets from the Coston2
 MasterAccountController on 2026-12-03 (`getXrplProviderWallets()` reverts with
@@ -108,10 +142,11 @@ Details are in [`reviews/battle-test-findings.md`](reviews/battle-test-findings.
 ## Not tested
 
 - FAssets redemption on any network.
-- Delegated execution on Flare mainnet. FXRP, WNat and the Firelight stXRP vault
-  were exercised only on a local fork of mainnet state.
+- ERC-4626 vault deposits through delegated execution on Flare mainnet. FXRP, WNat
+  and the Firelight stXRP vault were exercised only on a local fork of mainnet
+  state; the transfer operation ran on mainnet.
 - The Flare mainnet signing suites since 0.1.2. The 0.2.0 changes to action checks
-  were run on Coston2 only.
+  were run on Coston2 only, apart from delegated execution, which ran on mainnet.
 - FXRP payment-window expiry.
 - Flare Confidential Compute (not supported; see [`fcc.md`](fcc.md)).
 - A malicious RPC endpoint, and chain reorganisations.

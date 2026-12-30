@@ -62,7 +62,7 @@ What each live test covers, and what has not been tested, is listed in
 | Contract registry | Name resolution; ABIs checked against `@flarenetwork/flare-wagmi-periphery-package` on Flare and Coston2 | Songbird and Coston not tested live |
 | EVM signing | Native, ERC-20, ERC-4626 and allowlisted contract calls | |
 | XRPL payments | Signed or prepare-only | |
-| Delegated execution | A user authorizes a capped ERC-20 budget once through the `LoopDelegation` contract; the agent spends from it with its own key. Run on Coston2. See [`docs/delegation.md`](docs/delegation.md) | Contract not audited. No ERC-4337 or ERC-7579 session keys |
+| Delegated execution | A user authorizes a capped ERC-20 budget once through the `LoopDelegation` contract; the agent spends from it with its own key. Run on Flare mainnet and Coston2. See [`docs/delegation.md`](docs/delegation.md) | Contract not audited. No ERC-4337 or ERC-7579 session keys |
 | x402 (EIP-3009) | Client compatible with `@x402/fetch` / `@x402/evm` v2 | Induced settlement failures tested against local servers only |
 | FAssets | Core Vault minting, legacy collateral reservation, redemption preparation. A Core Vault payment needs exactly one direct-minting or instruction memo, no destination tag, and minting known to be open | Redemption not executed live |
 | Smart Accounts | `0xFF` and `0xFE` memo instructions, off by default (`smartAccounts.allowInstructions`). Built from the full user operation; every call checked against policy and approved by the owner | `0xFE` requires an executor; not tested live. Instruction calls do not count against spending limits |
