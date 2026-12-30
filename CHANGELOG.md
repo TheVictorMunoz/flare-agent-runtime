@@ -10,6 +10,10 @@ under **Security defaults**. Read those entries before upgrading.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+No code changes. The README published to npm now matches the repository.
+
 ### Documentation
 
 - `LoopDelegation` is deployed on Flare mainnet at `LOOP_DELEGATION_ADDRESS`, with
@@ -357,6 +361,7 @@ Defects found by internal review before this release, and their fixes, are
 recorded in [`docs/reviews/`](docs/reviews). This release has not been audited by
 an independent firm.
 
+[0.2.2]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.2
 [0.2.1]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.1
 [0.2.0]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.2.0
 [0.1.2]: https://github.com/TheVictorMunoz/flare-agent-runtime/releases/tag/v0.1.2
